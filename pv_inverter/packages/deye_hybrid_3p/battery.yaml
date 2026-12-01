@@ -167,10 +167,12 @@ sensor:
     id: battery_bms_charging_voltage
     register_type: holding
     address: 210
+    force_update: true
     unit_of_measurement: "V"
     device_class: voltage
     accuracy_decimals: 2
     filters:
+      - timeout: 35s
       - multiply: 0.01
     value_type: U_WORD
     icon: "mdi:flash-triangle"
@@ -181,10 +183,12 @@ sensor:
     id: battery_bms_discharging_voltage
     register_type: holding
     address: 211
+    force_update: true
     unit_of_measurement: "V"
     device_class: voltage
     accuracy_decimals: 2
     filters:
+      - timeout: 35s
       - multiply: 0.01
     value_type: U_WORD
     icon: "mdi:flash-triangle-outline"
@@ -194,6 +198,9 @@ sensor:
     name: "Battery BMS Charging Current"
     register_type: holding
     address: 212
+    force_update: true
+    filters:
+      - timeout: 35s
     unit_of_measurement: "A"
     device_class: current
     accuracy_decimals: 0
@@ -205,6 +212,9 @@ sensor:
     name: "Battery BMS Discharging Current"
     register_type: holding
     address: 213
+    force_update: true
+    filters:
+      - timeout: 35s
     unit_of_measurement: "A"
     device_class: current
     accuracy_decimals: 0
@@ -216,6 +226,9 @@ sensor:
     name: "Battery BMS SOC"
     register_type: holding
     address: 214
+    force_update: true
+    filters:
+      - timeout: 35s
     unit_of_measurement: "%"
     device_class: battery
     state_class: measurement
@@ -229,10 +242,12 @@ sensor:
     id: battery_bms_voltage
     register_type: holding
     address: 215
+    force_update: true
     unit_of_measurement: "V"
     device_class: voltage
     accuracy_decimals: 2
     filters:
+      - timeout: 35s
       - multiply: 0.01
     value_type: U_WORD
     icon: "mdi:sine-wave"
@@ -242,6 +257,9 @@ sensor:
     name: "Battery BMS Current"
     register_type: holding
     address: 216
+    force_update: true
+    filters:
+      - timeout: 35s
     unit_of_measurement: "A"
     device_class: current
     accuracy_decimals: 0
@@ -253,6 +271,9 @@ sensor:
     name: "Battery BMS Max Charging Current"
     register_type: holding
     address: 218
+    force_update: true
+    filters:
+      - timeout: 35s
     unit_of_measurement: "A"
     device_class: current
     accuracy_decimals: 0
@@ -264,6 +285,9 @@ sensor:
     name: "Battery BMS Max Discharging Current"
     register_type: holding
     address: 219
+    force_update: true
+    filters:
+      - timeout: 35s
     unit_of_measurement: "A"
     device_class: current
     accuracy_decimals: 0
@@ -275,6 +299,9 @@ sensor:
     name: "Battery BMS Other Symbol"
     register_type: holding
     address: 222
+    force_update: true
+    filters:
+      - timeout: 35s
     accuracy_decimals: 0
     value_type: U_WORD
     icon: "mdi:battery-unknown"
