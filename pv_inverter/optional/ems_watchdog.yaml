@@ -73,7 +73,7 @@ sensor:
     on_raw_value:
       then:
         - lambda: |-
-            if (isfinite(x)) {
+            if (std::isfinite(x)) {
               id(ems_watchdog_ccl_ms) = millis();
               id(ems_watchdog_ccl_seen) = true;
             }
@@ -81,7 +81,7 @@ sensor:
     on_raw_value:
       then:
         - lambda: |-
-            if (isfinite(x)) {
+            if (std::isfinite(x)) {
               id(ems_watchdog_dcl_ms) = millis();
               id(ems_watchdog_dcl_seen) = true;
             }
