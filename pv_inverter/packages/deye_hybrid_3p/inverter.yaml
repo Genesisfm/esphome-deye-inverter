@@ -139,6 +139,10 @@ sensor:
     id: output_power
     register_type: holding
     address: 636
+    # Keep HA report age current even while measured output stays at 0 W.
+    force_update: true
+    filters:
+      - timeout: 35s
     unit_of_measurement: "W"
     device_class: power
     state_class: "measurement"
