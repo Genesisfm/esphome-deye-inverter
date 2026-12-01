@@ -1,0 +1,157 @@
+# Optional diagnostic-only package for EMS #264.
+# No Modbus writes or automatic fallback. Not a safety-rated watchdog.
+globals:
+  - id: ems_watchdog_last_token
+    type: std::string
+    restore_value: no
+    initial_value: '""'
+  - id: ems_watchdog_last_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: ems_watchdog_token_seen
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: ems_watchdog_count
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: ems_watchdog_ccl_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: ems_watchdog_dcl_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: ems_watchdog_ccl_seen
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: ems_watchdog_dcl_seen
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+
+text_sensor:
+  - platform: homeassistant
+    id: ems_watchdog_ha_token
+    entity_id: sensor.ems_safety_heartbeat
+    internal: true
+    on_value:
+      then:
+        - lambda: |-
+            bool valid = x.size() == 32;
+            for (char c : x) {
+              if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+                valid = false;
+                break;
+              }
+            }
+            if (!valid) {
+              id(ems_watchdog_count) = 0;
+              id(ems_watchdog_token_seen) = false;
+              return;
+            }
+            // Never refresh the timer from a repeated cached token.
+            if (x == id(ems_watchdog_last_token)) return;
+            const uint32_t now = millis();
+            if (!id(ems_watchdog_token_seen) ||
+                uint32_t(now - id(ems_watchdog_last_ms)) >= 15000U) {
+              id(ems_watchdog_count) = 0;
+            }
+            id(ems_watchdog_last_token) = x;
+            id(ems_watchdog_last_ms) = now;
+            id(ems_watchdog_token_seen) = true;
+            if (id(ems_watchdog_count) < 2) id(ems_watchdog_count)++;
+
+sensor:
+  # Raw values are received before the timeout filter. A synthetic NaN from
+  # that filter must never renew the Modbus timestamp.
+  - id: !extend ems_watchdog_bms_reg212
+    on_raw_value:
+      then:
+        - lambda: |-
+            if (isfinite(x)) {
+              id(ems_watchdog_ccl_ms) = millis();
+              id(ems_watchdog_ccl_seen) = true;
+            }
+  - id: !extend ems_watchdog_bms_reg213
+    on_raw_value:
+      then:
+        - lambda: |-
+            if (isfinite(x)) {
+              id(ems_watchdog_dcl_ms) = millis();
+              id(ems_watchdog_dcl_seen) = true;
+            }
+
+  - platform: template
+    name: "EMS watchdog heartbeat age"
+    unit_of_measurement: "s"
+    device_class: duration
+    entity_category: diagnostic
+    accuracy_decimals: 1
+    update_interval: 2s
+    lambda: |-
+      if (!id(ems_watchdog_token_seen)) return NAN;
+      return uint32_t(millis() - id(ems_watchdog_last_ms)) / 1000.0f;
+
+  - platform: template
+    name: "EMS watchdog Modbus CCL age"
+    unit_of_measurement: "s"
+    device_class: duration
+    entity_category: diagnostic
+    accuracy_decimals: 1
+    update_interval: 2s
+    lambda: |-
+      if (!id(ems_watchdog_ccl_seen)) return NAN;
+      return uint32_t(millis() - id(ems_watchdog_ccl_ms)) / 1000.0f;
+
+  - platform: template
+    name: "EMS watchdog Modbus DCL age"
+    unit_of_measurement: "s"
+    device_class: duration
+    entity_category: diagnostic
+    accuracy_decimals: 1
+    update_interval: 2s
+    lambda: |-
+      if (!id(ems_watchdog_dcl_seen)) return NAN;
+      return uint32_t(millis() - id(ems_watchdog_dcl_ms)) / 1000.0f;
+
+binary_sensor:
+  - platform: template
+    name: "EMS watchdog heartbeat"
+    device_class: connectivity
+    entity_category: diagnostic
+    lambda: |-
+      return id(ems_watchdog_token_seen) && id(ems_watchdog_count) >= 2 &&
+          uint32_t(millis() - id(ems_watchdog_last_ms)) < 15000U;
+
+  - platform: template
+    name: "EMS watchdog Modbus limits"
+    device_class: connectivity
+    entity_category: diagnostic
+    lambda: |-
+      return id(ems_watchdog_ccl_seen) && id(ems_watchdog_dcl_seen) &&
+          uint32_t(millis() - id(ems_watchdog_ccl_ms)) < 30000U &&
+          uint32_t(millis() - id(ems_watchdog_dcl_ms)) < 30000U;
+
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          // Latch expiry until new samples, including across millis rollover.
+          const uint32_t now = millis();
+          if (id(ems_watchdog_token_seen) &&
+              uint32_t(now - id(ems_watchdog_last_ms)) >= 15000U) {
+            id(ems_watchdog_token_seen) = false;
+            id(ems_watchdog_count) = 0;
+            ESP_LOGW("ems_watchdog", "EMS heartbeat expired; diagnostic only");
+          }
+          if (id(ems_watchdog_ccl_seen) &&
+              uint32_t(now - id(ems_watchdog_ccl_ms)) >= 30000U)
+            id(ems_watchdog_ccl_seen) = false;
+          if (id(ems_watchdog_dcl_seen) &&
+              uint32_t(now - id(ems_watchdog_dcl_ms)) >= 30000U)
+            id(ems_watchdog_dcl_seen) = false;
