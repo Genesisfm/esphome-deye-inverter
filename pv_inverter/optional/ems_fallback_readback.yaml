@@ -1,0 +1,58 @@
+# Diagnostic-only readbacks for EMS #264. No writes, no control entities changed.
+# Use the existing controller and its scheduled holding-register reads.
+sensor:
+  - platform: modbus_controller
+    modbus_controller_id: ${modbus_controller_id}
+    id: ems_readback_reg108
+    name: "EMS Readback Reg108"
+    register_type: holding
+    address: 108
+    value_type: U_WORD
+    entity_category: diagnostic
+    force_update: true
+    accuracy_decimals: 0
+    unit_of_measurement: A
+    device_class: current
+    filters:
+      - timeout: 35s
+  - platform: modbus_controller
+    modbus_controller_id: ${modbus_controller_id}
+    id: ems_readback_reg109
+    name: "EMS Readback Reg109"
+    register_type: holding
+    address: 109
+    value_type: U_WORD
+    entity_category: diagnostic
+    force_update: true
+    accuracy_decimals: 0
+    unit_of_measurement: A
+    device_class: current
+    filters:
+      - timeout: 35s
+  - platform: modbus_controller
+    modbus_controller_id: ${modbus_controller_id}
+    id: ems_readback_reg128
+    name: "EMS Readback Reg128"
+    register_type: holding
+    address: 128
+    value_type: U_WORD
+    entity_category: diagnostic
+    force_update: true
+    accuracy_decimals: 0
+    unit_of_measurement: A
+    device_class: current
+    filters:
+      - timeout: 35s
+  - platform: modbus_controller
+    modbus_controller_id: ${modbus_controller_id}
+    id: ems_readback_reg552
+    name: "EMS Readback Reg552"
+    register_type: holding
+    address: 552
+    value_type: U_WORD
+    entity_category: diagnostic
+    force_update: true
+    accuracy_decimals: 0
+    # Preserve the raw word; grid relay is bit 0x4, interpreted by EMS.
+    filters:
+      - timeout: 35s
