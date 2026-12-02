@@ -1,0 +1,47 @@
+# TEMPORARY commissioning package, requires optional/ems_watchdog.yaml.
+# Only use when external charge/discharge control is safely inactive.
+# Pauses scheduled reads, NOT a bus disconnect or a write interlock.
+# Never enable in ordinary operation. Remove this package after commissioning.
+script:
+  - id: ems_watchdog_test_pause_poll
+    mode: single
+    then:
+      - if:
+          condition:
+            lambda: |-
+              const uint32_t now = millis();
+              return id(ems_watchdog_ccl_seen) && id(ems_watchdog_dcl_seen) &&
+                  uint32_t(now - id(ems_watchdog_ccl_ms)) < 30000U &&
+                  uint32_t(now - id(ems_watchdog_dcl_ms)) < 30000U &&
+                  id(ems_watchdog_token_seen) && id(ems_watchdog_count) >= 2 &&
+                  uint32_t(now - id(ems_watchdog_last_ms)) < 15000U;
+          then:
+            - logger.log: "EMS TEST: suspend scheduled Modbus polls for 60 seconds"
+            - component.suspend: ${modbus_controller_id}
+            - delay: 60s
+            - component.resume: ${modbus_controller_id}
+            - logger.log: "EMS TEST: scheduled Modbus polls resumed automatically"
+          else:
+            - logger.log:
+                level: WARN
+                format: "EMS TEST refused: baseline watchdog not healthy"
+
+button:
+  - platform: template
+    name: "EMS TEST pause Modbus polling 60s"
+    entity_category: diagnostic
+    disabled_by_default: true
+    on_press:
+      - script.execute: ems_watchdog_test_pause_poll
+  - platform: template
+    name: "EMS TEST resume Modbus polling"
+    entity_category: diagnostic
+    disabled_by_default: true
+    on_press:
+      - if:
+          condition:
+            script.is_running: ems_watchdog_test_pause_poll
+          then:
+            - script.stop: ems_watchdog_test_pause_poll
+            - component.resume: ${modbus_controller_id}
+            - logger.log: "EMS TEST: scheduled Modbus polls resumed manually"
