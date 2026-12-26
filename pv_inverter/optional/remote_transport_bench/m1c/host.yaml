@@ -1,0 +1,30 @@
+esphome:
+  name: m1c-pty
+  build_path: build-host
+
+host:
+
+logger:
+  level: INFO
+  baud_rate: 115200
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [remote_m1c]
+
+uart:
+  id: bench_uart
+  port: /tmp/ems-m1c-rtu
+  baud_rate: 9600
+  stop_bits: 1
+
+modbus:
+  id: bench_hub
+  uart_id: bench_uart
+  send_wait_time: 300ms
+  turnaround_time: 30ms
+
+remote_m1c:
+  hub_id: bench_hub
