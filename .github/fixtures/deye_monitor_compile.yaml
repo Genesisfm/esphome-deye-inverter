@@ -5,7 +5,7 @@ substitutions:
   friendly_name: "Deye Monitor CI"
   wifi_ssid: "CI-not-a-real-network"
   wifi_password: "ci-only-password"
-  api_key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+  api_key: "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=" # public fixture, never use on hardware
   ota_password: "ci-only-ota-password"
   fallback_password: "ci-only-fallback"
   modbus_inverter_address: "0x01"
