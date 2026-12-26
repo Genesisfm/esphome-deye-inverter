@@ -93,10 +93,10 @@ try:
             text=""
             while time.monotonic()<deadline:
                 text=Path(logs.name).read_text(errors="replace")
-                if "M1C PTY FAIL" in text or "M1B PTY PASS" in text:
+                if "M1C PTY FAIL" in text or "M1C PTY PASS" in text:
                     break
                 time.sleep(.05)
-            assert "M1B PTY PASS" in text and "M1B PTY FAIL" not in text, text
+            assert "M1C PTY PASS" in text and "M1C PTY FAIL" not in text, text
             for marker in ("WITHIN BOUND FC03","WITHIN BOUND FC16","WRONG FC06 ECHO","IN-FLIGHT CANCEL","OUT OF BOUND FC03"):
                 assert marker in text, text
             assert not select.select([master],[],[],.3)[0], "unexpected additional frame"
