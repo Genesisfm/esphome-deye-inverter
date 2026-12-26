@@ -1,0 +1,56 @@
+# Read-only commissioning snapshot for stock ESPHome 2026.12.2.
+# Requires existing #264 watchdog/readback/shadow and M5 timing monitor.
+# Never creates a Modbus transaction, a safety grant, or an actuator action.
+api:
+  actions:
+    - action: ems_remote_commissioning_snapshot
+      supports_response: only
+      then:
+        - api.respond:
+            data: !lambda |-
+              root["schema_version"] = 1;
+              root["hardware_control"] = false;
+              root["live_authorized"] = false;
+              root["receiver_now_ms"] = std::to_string(millis_64());
+              const auto &timer = id(ems_modbus_timing_stats);
+              auto bus = root["bus"].to<JsonObject>();
+              bus["tx"] = std::to_string(timer[0]);
+              bus["pair"] = std::to_string(timer[1]);
+              bus["unpaired"] = std::to_string(timer[2]);
+              bus["exceptions"] = std::to_string(timer[3]);
+              bus["mismatch"] = std::to_string(timer[4]);
+              bus["samples"] = std::to_string(timer[8]);
+              bus["max_ms"] = std::to_string(timer[9]);
+              bus["open"] = timer[5] != 0;
+              // Existing #264 diagnostic flags expire in their own loops. These ages
+              // are observations only; no boolean here authorizes a remote write.
+              const uint32_t now = millis();
+              auto age = [&](bool seen, uint32_t stamp) -> int64_t {
+                return seen ? int64_t(uint32_t(now - stamp)) : -1;
+              };
+              root["heartbeat_age_ms"] = age(id(ems_watchdog_token_seen), id(ems_watchdog_last_ms));
+              root["ccl_age_ms"] = age(id(ems_watchdog_ccl_seen), id(ems_watchdog_ccl_ms));
+              root["dcl_age_ms"] = age(id(ems_watchdog_dcl_seen), id(ems_watchdog_dcl_ms));
+              root["reg108_age_ms"] = age(id(ems_fb_seen) & 1U, id(ems_fb_ms108));
+              root["reg109_age_ms"] = age(id(ems_fb_seen) & 2U, id(ems_fb_ms109));
+              root["reg128_age_ms"] = age(id(ems_fb_seen) & 4U, id(ems_fb_ms128));
+              root["reg552_age_ms"] = age(id(ems_fb_seen) & 8U, id(ems_fb_ms552));
+              if ((id(ems_fb_seen) & 8U)) root["relay_raw"] = id(ems_fb_relay_word);
+              if (id(ems_watchdog_ccl_seen) && std::isfinite(id(ems_watchdog_bms_reg212).state))
+                root["ccl_observed_a"] = id(ems_watchdog_bms_reg212).state;
+              if (id(ems_watchdog_dcl_seen) && std::isfinite(id(ems_watchdog_bms_reg213).state))
+                root["dcl_observed_a"] = id(ems_watchdog_bms_reg213).state;
+              // Same observed FC03 response, not a second poll or a fresh event on API GET.
+              const auto &raw = id(ems_modbus_remote_words);
+              const uint64_t now64 = millis_64();
+              const char *regs[] = {"1100","1101","1104","1105","1106","1109","1110","1111"};
+              auto observations = root["remote_registers"].to<JsonObject>();
+              for (size_t i = 0; i < 8; ++i) {
+                if (!raw[3*i+1]) continue;
+                auto item = observations[regs[i]].to<JsonObject>();
+                item["raw"] = uint16_t(raw[3*i]);
+                item["age_ms"] = std::to_string(now64 - (raw[3*i+1] - 1));
+                item["associated_request"] = std::to_string(raw[3*i+2]);
+              }
+              root["remote_registers_source"] = "PARSER_ASSOCIATED_FC03";
+              root["independent_local_authority_verified"] = false;
