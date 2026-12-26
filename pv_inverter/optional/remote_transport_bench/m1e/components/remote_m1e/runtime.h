@@ -207,6 +207,12 @@ class Runtime final : public esphome::Component {
     if (device_) device_->revoke();
 #endif
     reply(root,true,"REVOKED_LOCAL_ONLY");
+#elif defined(EMS_M3B_FENCED_DRIVER)
+    // Negative only, exact boot, local provider required. No positive API
+    // admission or claim that the hardware is back in native mode.
+    if (!candidate_ || !candidate_->available()) return reply(root,false,"NO_REMOTE_ROUTE");
+    candidate_->revoke();
+    reply(root,true,"REVOKED_LOCAL_ONLY");
 #else
     reply(root,false,"NO_REMOTE_ROUTE");
 #endif
@@ -252,10 +258,15 @@ class Runtime final : public esphome::Component {
     root["backend"]="NO_VERIFIED_WRITER";
     #endif
     root["synthetic"]=false;
+#ifdef EMS_M3B_FENCED_DRIVER
+    root["state"]=(candidate_ && candidate_->available()) ?
+        (candidate_->phase()==ems_m3b::Phase::Locked ? "BOOT_LOCKED" : candidate_phase(candidate_->phase())) : "DISABLED";
+#else
     root["state"]="DISABLED";
 #endif
+#endif
   }
-#if defined(USE_HOST) && defined(EMS_M3B_FENCED_DRIVER)
+#ifdef EMS_M3B_FENCED_DRIVER
   static const char *candidate_phase(ems_m3b::Phase p) {
     using P=ems_m3b::Phase;
     switch(p){
@@ -272,6 +283,8 @@ class Runtime final : public esphome::Component {
     }
     return "UNKNOWN";
   }
+  #endif
+#if defined(USE_HOST) && defined(EMS_M3B_FENCED_DRIVER)
   ems_m3b::Evidence candidate_evidence(){
     using P=ems_m3b::Phase;using O=ems_m3b::Evidence::Observation;
     auto v=source_.sample();const auto t=v.now;
