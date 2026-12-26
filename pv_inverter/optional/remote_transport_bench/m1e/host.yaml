@@ -21,7 +21,7 @@ substitutions:
 
 packages:
   actions: !include api_actions.yaml
-  timing: !include ../../../ems_modbus_timing_monitor.yaml
+  timing: !include ../../ems_modbus_timing_monitor.yaml
 
 external_components:
   - source:
