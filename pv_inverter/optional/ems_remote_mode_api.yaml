@@ -1,4 +1,5 @@
 # Optional stock ESPHome API boundary; no writer or admission installed.
+# Requires the existing ems_modbus_timing_monitor.yaml alongside #264 packages.
 packages:
   remote_actions: !include remote_transport_bench/m1e/api_actions.yaml
 
@@ -24,4 +25,17 @@ remote_m1e:
       root["ccl_observed_a"] = id(ems_watchdog_bms_reg212).state;
     if (id(ems_watchdog_dcl_seen) && std::isfinite(id(ems_watchdog_bms_reg213).state))
       root["dcl_observed_a"] = id(ems_watchdog_bms_reg213).state;
+    // Same observed FC03 response, not a second poll or a fresh event on API GET.
+    const auto &raw = id(ems_modbus_remote_words);
+    const uint64_t now64 = millis_64();
+    const char *regs[] = {"1100","1101","1104","1105","1106","1109","1110","1111"};
+    auto observations = root["remote_registers"].to<JsonObject>();
+    for (size_t i = 0; i < 8; ++i) {
+      if (!raw[3*i+1]) continue;
+      auto item = observations[regs[i]].to<JsonObject>();
+      item["raw"] = uint16_t(raw[3*i]);
+      item["age_ms"] = std::to_string(now64 - (raw[3*i+1] - 1));
+      item["associated_request"] = std::to_string(raw[3*i+2]);
+    }
+    root["remote_registers_source"] = "PARSER_ASSOCIATED_FC03";
     root["independent_local_authority_verified"] = false;

@@ -64,6 +64,7 @@ async def scenario(fd):
             return value
         status=await call("status")
         assert status["backend"]=="DUMMY_PTY" and status["state"]=="NATIVE",status
+        assert not status["local_observations"]["remote_mode_seen"], status
         boot=status["boot"]
         scope=dict(owner="9",generation="1",session="41",revisions=["1","2","3","4","5"])
         for bad in (dict(scope,owner="09"),dict(scope,owner="18446744073709551616"),
@@ -108,6 +109,10 @@ async def scenario(fd):
                 break
             await asyncio.sleep(.04)
         assert status["state"]=="ACTIVE" and not status["physical_effect_verified"],status
+        obs=status["local_observations"]
+        assert obs["remote_mode_seen"] and obs["remote_mode_raw"] == 1 and obs["watchdog_raw"] == 9, obs
+        mode_request=obs["mode_request"]
+        assert (await call("status"))["local_observations"]["mode_request"] == mode_request
         receipt=status["last_accepted"]
         for field in ("boot","challenge","sequence","deadline","owner","generation","session","revisions"):
             assert receipt[field]==payload[field],(field,receipt,payload)
@@ -123,6 +128,7 @@ async def scenario(fd):
                 break
             await asyncio.sleep(.04)
         assert status["state"]=="NATIVE" and not status["physical_native_verified"],status
+        assert status["local_observations"]["remote_mode_raw"] == 0, status
         assert not (await call("prepare",scope))["accepted"]
         quiet(fd,.5)
         print("M3B NATIVE API PASS: actual dummy FC16/FC03 staged entry, synthetic effect, explicit exit, invalid/replayed requests rejected")
