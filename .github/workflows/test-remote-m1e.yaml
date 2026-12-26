@@ -32,11 +32,11 @@ jobs:
           fi
           python -m pip install -e .api-upstream
           python -m esphome version
-      - name: Stage unchanged shared guard for component
+      - name: Verify mirrored guard headers, stage dummy transport only on host
         run: |
           dir=pv_inverter/optional/remote_transport_bench/m1e/components/remote_m1e
-          cp pv_inverter/optional/ems_remote_guard_fixture.h "$dir/"
-          cp pv_inverter/optional/ems_remote_envelope_fixture.h "$dir/"
+          cmp pv_inverter/optional/ems_remote_guard_fixture.h "$dir/ems_remote_guard_fixture.h"
+          cmp pv_inverter/optional/ems_remote_envelope_fixture.h "$dir/ems_remote_envelope_fixture.h"
           if [ "${{ matrix.build }}" = host ]; then
             { printf '#include "esphome/core/defines.h"\n'; cat pv_inverter/optional/ems_remote_transport_bench.h; } > "$dir/ems_remote_transport_bench.h"
           fi

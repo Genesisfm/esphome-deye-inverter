@@ -18,7 +18,7 @@ packages:
   readback: !include ../../pv_inverter/optional/ems_fallback_readback.yaml
   shadow: !include ../../pv_inverter/optional/ems_local_fallback_shadow.yaml
   timing: !include ../../pv_inverter/optional/ems_modbus_timing_monitor.yaml
-  remote_actions: !include ../../pv_inverter/optional/remote_transport_bench/m1e/api_actions.yaml
+  remote_api: !include ../../pv_inverter/optional/ems_remote_mode_api.yaml
 
 ota:
   - id: !extend ota_esphome
@@ -68,26 +68,3 @@ external_components:
       path: ../../pv_inverter/optional/remote_transport_bench/m1e/components
     components: [remote_m1e]
 
-remote_m1e:
-  id: ems_remote_receiver
-  hub_id: modbus_1
-  local_evidence: !lambda |-
-    // Existing #264 diagnostic flags expire in their own loops. These ages
-    // are observations only; no boolean here authorizes a remote write.
-    const uint32_t now = millis();
-    auto age = [&](bool seen, uint32_t stamp) -> int64_t {
-      return seen ? int64_t(uint32_t(now - stamp)) : -1;
-    };
-    root["heartbeat_age_ms"] = age(id(ems_watchdog_token_seen), id(ems_watchdog_last_ms));
-    root["ccl_age_ms"] = age(id(ems_watchdog_ccl_seen), id(ems_watchdog_ccl_ms));
-    root["dcl_age_ms"] = age(id(ems_watchdog_dcl_seen), id(ems_watchdog_dcl_ms));
-    root["reg108_age_ms"] = age(id(ems_fb_seen) & 1U, id(ems_fb_ms108));
-    root["reg109_age_ms"] = age(id(ems_fb_seen) & 2U, id(ems_fb_ms109));
-    root["reg128_age_ms"] = age(id(ems_fb_seen) & 4U, id(ems_fb_ms128));
-    root["reg552_age_ms"] = age(id(ems_fb_seen) & 8U, id(ems_fb_ms552));
-    if ((id(ems_fb_seen) & 8U)) root["relay_raw"] = id(ems_fb_relay_word);
-    if (id(ems_watchdog_ccl_seen) && std::isfinite(id(ems_watchdog_bms_reg212).state))
-      root["ccl_observed_a"] = id(ems_watchdog_bms_reg212).state;
-    if (id(ems_watchdog_dcl_seen) && std::isfinite(id(ems_watchdog_bms_reg213).state))
-      root["dcl_observed_a"] = id(ems_watchdog_bms_reg213).state;
-    root["independent_local_authority_verified"] = false;

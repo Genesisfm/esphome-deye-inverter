@@ -53,3 +53,7 @@ and bounded independent return (G1-G4), EMS adapter to actual response path
 with separate authorization; no stock live write/OTA in this PR. No waiting
 for external support to develop; do not make a dummy or API proof into a
 Deye or live safety proof.
+
+## Optional integration package
+
+`pv_inverter/optional/ems_remote_mode_api.yaml` includes the shared native actions and the actual existing #264 local evidence callback. The component is loadable directly from this repository (git external_components source, path `pv_inverter/optional/remote_transport_bench/m1e/components`, components `[remote_m1e]`, exact reviewed SHA). Add the package only after separate installation review/approval; currently no writer and no admission on ESP32. CI uses the same package and local component. The component mirrors the two existing F7/F8 headers byte-for-byte; CI `cmp` refuses divergence. Only CI host stages the bench transport header; the stock component is self-contained and does not contain that header or a Modbus writer. A production package pin may later be reviewed separately; no user upload requested by this PR.
