@@ -2,6 +2,9 @@ name: M3b candidate protocol and fenced ESP32 driver compile
 on:
   push:
     branches: [codex/388-m3b-candidate-driver]
+concurrency:
+  group: m3b-candidate-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -44,7 +47,7 @@ jobs:
           dir=pv_inverter/optional/remote_transport_bench/m1e
           g++ -std=c++20 -Wall -Wextra -Werror -I"$dir/components/remote_m1e" "$dir/test_m3b_protocol.cpp" -o /tmp/test_m3b_protocol
           /tmp/test_m3b_protocol
-      - name: Full host compile and encrypted native API + RTU
+      - name: Full host compile and encrypted native API + actual candidate RTU
         if: matrix.build == 'host'
         run: |
           python -m esphome compile pv_inverter/optional/remote_transport_bench/m1e/host.yaml
