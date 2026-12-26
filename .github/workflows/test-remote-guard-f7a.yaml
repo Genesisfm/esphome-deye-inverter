@@ -1,0 +1,23 @@
+name: F7A offline host regressions
+
+on:
+  push:
+    branches:
+      - codex/388-f7a-remote-lease-offline
+
+permissions:
+  contents: read
+
+jobs:
+  host-regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: F7A Remote lease guard
+        run: python3 pv_inverter/optional/test_ems_remote_guard.py
+      - name: Existing local fallback regression
+        if: always()
+        run: python3 pv_inverter/optional/test_ems_local_fallback.py
