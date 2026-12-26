@@ -1,0 +1,42 @@
+esphome:
+  name: m1d-pty
+  build_path: build-monitor
+
+host:
+
+logger:
+  level: INFO
+  baud_rate: 115200
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [remote_m1c]
+
+uart:
+  id: bench_uart
+  port: /tmp/ems-m1c-rtu
+  baud_rate: 9600
+  stop_bits: 1
+
+modbus:
+  id: bench_hub
+  uart_id: bench_uart
+  send_wait_time: 300ms
+  turnaround_time: 30ms
+
+remote_m1c:
+  hub_id: bench_hub
+
+packages:
+  timing: !include ../../ems_modbus_timing_monitor.yaml
+substitutions:
+  ems_monitor_hub: bench_hub
+  ems_monitor_slave: "126"
+text_sensor:
+  - id: !extend ems_modbus_timing_summary
+    update_interval: 1s
+    on_value:
+      then:
+        - lambda: ESP_LOGI("m1d", "MONITOR %s", x.c_str());
