@@ -7,6 +7,9 @@
 #include "esphome/components/modbus/modbus.h"
 #include "esphome/components/json/json_util.h"
 #include "ems_remote_envelope_fixture.h"
+#ifdef EMS_M3B_FENCED_DRIVER
+#include "m3b_driver.h"
+#endif
 #include <functional>
 #include <memory>
 #include <string>
@@ -111,12 +114,17 @@ class Runtime final : public esphome::Component {
     boot_=(Id(esp_random())<<32)|Id(esp_random());
     // Actual receiver boot identity, but no verified hardware register map,
     // independent timing bound, local authority or native watchdog proof.
-    // No ModbusClientDevice constructed. Cannot be armed by native API.
+    // Candidate driver has no trusted provider and cannot be armed by native API.
+#ifdef EMS_M3B_FENCED_DRIVER
+    candidate_=std::make_unique<ems_m3b::Driver>(hub_,1,boot_);
+#endif
 #endif
   }
   void loop() override {
 #ifdef USE_HOST
     if (device_) device_->tick();
+#elif defined(EMS_M3B_FENCED_DRIVER)
+    if (candidate_) candidate_->tick();
 #endif
   }
   void status(JsonObject root) {
@@ -209,11 +217,19 @@ class Runtime final : public esphome::Component {
       receipt["state_is_observation_not_event_time"]=true;
     }
 #else
+    #ifdef EMS_M3B_FENCED_DRIVER
+    root["backend"]="CANDIDATE_DRIVER_LOCKED";
+    root["candidate_provider_installed"]=candidate_ && candidate_->available();
+    #else
     root["backend"]="NO_VERIFIED_WRITER";
+    #endif
     root["synthetic"]=false;
     root["state"]="DISABLED";
 #endif
   }
+  #ifdef EMS_M3B_FENCED_DRIVER
+  std::unique_ptr<ems_m3b::Driver> candidate_;
+  #endif
   Hub *hub_{nullptr};
   Id boot_{};
   std::function<void(JsonObject)> local_evidence_;
