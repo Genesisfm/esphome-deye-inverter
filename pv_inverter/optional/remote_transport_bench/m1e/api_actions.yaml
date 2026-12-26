@@ -1,0 +1,52 @@
+# Native API response interface. Production receiver intentionally disabled.
+# No service for raw registers, timing limits, safety booleans, or raw/effect confirmation.
+api:
+  actions:
+    - action: ems_remote_status
+      supports_response: only
+      then:
+        - api.respond:
+            data: !lambda |-
+              id(ems_remote_receiver).status(root);
+    - action: ems_remote_prepare
+      supports_response: only
+      variables:
+        owner: string
+        generation: string
+        session: string
+        revisions: string[]
+      then:
+        - api.respond:
+            data: !lambda |-
+              id(ems_remote_receiver).prepare(root, owner, generation, session, revisions);
+    - action: ems_remote_submit
+      supports_response: only
+      variables:
+        boot: string
+        challenge: string
+        deadline: string
+        sequence: string
+        owner: string
+        generation: string
+        session: string
+        revisions: string[]
+        requested_grid_mw: int
+        grid_start_budget_mw: int
+        requested_solar_charge_mw: int
+        charge_current_ma: int
+        total_charge_ceiling_ma: int
+        target_soc_milli_pct: int
+      then:
+        - api.respond:
+            data: !lambda |-
+              id(ems_remote_receiver).submit(root, boot, challenge, deadline, sequence, owner, generation,
+                session, revisions, requested_grid_mw, grid_start_budget_mw, requested_solar_charge_mw,
+                charge_current_ma, total_charge_ceiling_ma, target_soc_milli_pct);
+    - action: ems_remote_revoke
+      supports_response: only
+      variables:
+        boot: string
+      then:
+        - api.respond:
+            data: !lambda |-
+              id(ems_remote_receiver).revoke(root, boot);

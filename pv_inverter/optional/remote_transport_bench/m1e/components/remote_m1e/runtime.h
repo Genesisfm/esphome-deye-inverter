@@ -1,0 +1,210 @@
+// Actual native API boundary. Only USE_HOST builds can construct the dummy
+// Modbus backend; ESP32 builds have no writer and no admission route.
+#pragma once
+#include "esphome/core/component.h"
+#include "esphome/core/hal.h"
+#include "esphome/core/log.h"
+#include "esphome/components/modbus/modbus.h"
+#include "esphome/components/json/json_util.h"
+#include "ems_remote_envelope_fixture.h"
+#include <functional>
+#include <memory>
+#include <string>
+#ifdef USE_HOST
+#include "ems_remote_transport_bench.h"
+#include <random>
+#else
+#include <esp_random.h>
+#endif
+
+namespace ems_m1e {
+using namespace ems_remote_fixture;
+using Hub=esphome::modbus::ModbusClientHub;
+
+// Canonical unsigned decimal identity; never parse via float, signed int32,
+// c_str()/strtoull, locale or a client-provided TTL.
+template<class S> bool decode_id(const S &text, Id &out, bool nonzero=true) {
+  if (text.size()==0 || text.size()>20 || (text.size()>1 && text[0]=='0')) return false;
+  Id v=0;
+  for (size_t i=0;i<text.size();++i) {
+    const char c=text[i];
+    if (c<'0'||c>'9') return false;
+    const Id digit=Id(c-'0');
+    if (v>(UINT64_MAX-digit)/10) return false;
+    v=v*10+digit;
+  }
+  if (nonzero && !v) return false;
+  out=v;
+  return true;
+}
+template<class S,class V> bool decode_scope(const S &owner,const S &generation,const S &session,
+                                           const V &revisions,Scope &out) {
+  if (revisions.size()!=5 || !decode_id(owner,out.owner) ||
+      !decode_id(generation,out.generation) || !decode_id(session,out.session)) return false;
+  for (size_t i=0;i<5;++i) if (!decode_id(revisions[i],out.revisions[i],false)) return false;
+  return out.valid();
+}
+inline bool decode_intent(int32_t grid_mw,int32_t budget_mw,int32_t solar_mw,
+                          int32_t charge_ma,int32_t ceiling_ma,int32_t soc_milli_pct,Intent &out) {
+  // Native API int is int32. Units are semantic milli-units, NOT Modbus scale.
+  if (grid_mw<=0 || budget_mw<=0 || budget_mw>grid_mw || solar_mw<0 ||
+      charge_ma<=0 || ceiling_ma<charge_ma || soc_milli_pct<=0 || soc_milli_pct>100000) return false;
+  out={grid_mw/1000.0,budget_mw/1000.0,solar_mw/1000.0,charge_ma/1000.0,
+       ceiling_ma/1000.0,soc_milli_pct/1000.0};
+  return true;
+}
+inline const char *state_name(State s) {
+  switch(s) {
+    case State::Disabled:return "DISABLED";
+    case State::BootLocked:return "BOOT_LOCKED";
+    case State::Native:return "NATIVE";
+    case State::Challenged:return "CHALLENGED";
+    case State::Queued:return "QUEUED";
+    case State::ReadyToSend:return "READY_TO_SEND";
+    case State::Sent:return "SENT";
+    case State::Acked:return "ACKED";
+    case State::RawVerified:return "RAW_VERIFIED";
+    case State::Active:return "ACTIVE";
+    case State::FaultLocked:return "FAULT_LOCKED";
+  }
+  return "UNKNOWN";
+}
+#ifdef USE_HOST
+// Local dummy evidence exists exclusively on the isolated PTY host build.
+// No configuration or API variable can create the same source on ESP32.
+class Source final : public LocalSource {
+ public:
+  Hub *hub{};
+  uint64_t epoch{};
+  LocalView view{};
+  LocalView sample() override {
+    view.now=esphome::millis_64();
+    if (hub->bench_fault_epoch()!=epoch) view.correlation_proven=false;
+    return view;
+  }
+};
+#endif
+
+class Runtime final : public esphome::Component {
+ public:
+  void set_hub(Hub *hub){ hub_=hub; }
+  void set_local_evidence(std::function<void(JsonObject)> cb){ local_evidence_=std::move(cb); }
+  float get_setup_priority() const override { return esphome::setup_priority::LATE; }
+  void setup() override {
+#ifdef USE_HOST
+    std::random_device random;
+    boot_=(Id(random())<<32)|Id(random());
+    if (!boot_) return;
+    source_.hub=hub_;
+    if (!hub_->enable_bench_response_fence(1200)) return;
+    source_.epoch=hub_->bench_fault_epoch();
+    auto &v=source_.view;const auto t=esphome::millis_64();
+    v.context.scope={9,1,41,{1,2,3,4,5}};
+    v.context.authorized=v.context.checks_ok=v.context.local_ok=v.context.owner_clear=true;
+    v.context.native_baseline=v.context.transport_drained=true;v.context.mode=Mode::Native;
+    // All times/caps here are dummy PTY settings, not Deye policy.
+    v.context.policy_until=v.context.observations_until=v.safe_until=t+60000;
+    v.limits={900,20,90};v.timing_proven=v.correlation_proven=true;v.bounded_completion_ms=50;
+    device_=std::make_unique<BenchRemoteDevice>(hub_,source_,boot_,true);
+    if (!device_->confirm_native(true)) device_->revoke();
+#else
+    boot_=(Id(esp_random())<<32)|Id(esp_random());
+    // Actual receiver boot identity, but no verified hardware register map,
+    // independent timing bound, local authority or native watchdog proof.
+    // No ModbusClientDevice constructed. Cannot be armed by native API.
+#endif
+  }
+  void loop() override {
+#ifdef USE_HOST
+    if (device_) device_->tick();
+#endif
+  }
+  void status(JsonObject root) {
+    reply(root,true,"STATUS");
+    if (local_evidence_) {
+      auto local=root["local_observations"].to<JsonObject>();
+      local_evidence_(local);
+    }
+  }
+  template<class S,class V> void prepare(JsonObject root,const S &owner,const S &gen,
+                                       const S &session,const V &revisions) {
+    Scope scope{};
+    if (!decode_scope(owner,gen,session,revisions,scope)) return reply(root,false,"INVALID_SCOPE");
+#ifdef USE_HOST
+    if (!device_ || !(scope==source_.sample().context.scope)) return reply(root,false,"SCOPE_NOT_AUTHORIZED");
+    auto ticket=device_->issue();
+    if (!ticket.valid()) return reply(root,false,"NOT_ADMITTED");
+    reply(root,true,"TICKET_ISSUED");
+    root["challenge"]=std::to_string(ticket.challenge);
+    root["deadline"]=std::to_string(ticket.deadline);
+    root["owner"]=std::to_string(ticket.scope.owner);
+    root["generation"]=std::to_string(ticket.scope.generation);
+    root["session"]=std::to_string(ticket.scope.session);
+    auto rev=root["revisions"].to<JsonArray>();
+    for(auto val:ticket.scope.revisions) rev.add(std::to_string(val));
+#else
+    reply(root,false,"UNVERIFIED_PROTOCOL_OR_SAFETY");
+#endif
+  }
+  template<class S,class V> void submit(JsonObject root,const S &boot,const S &challenge,
+       const S &deadline,const S &sequence,const S &owner,const S &gen,const S &session,
+       const V &revisions,int32_t grid_mw,int32_t budget_mw,int32_t solar_mw,
+       int32_t charge_ma,int32_t ceiling_ma,int32_t soc_milli_pct) {
+    Envelope e{};
+    auto &t=e.request.ticket;
+    if (!decode_id(boot,t.boot) || t.boot!=boot_ || !decode_id(challenge,t.challenge) ||
+        !decode_id(deadline,t.deadline) || !decode_id(sequence,e.request.sequence) ||
+        !decode_scope(owner,gen,session,revisions,t.scope) ||
+        !decode_intent(grid_mw,budget_mw,solar_mw,charge_ma,ceiling_ma,soc_milli_pct,e.intent))
+      return reply(root,false,"INVALID_ENVELOPE");
+#ifdef USE_HOST
+    if (!device_ || !device_->submit(e)) return reply(root,false,"NOT_ADMITTED");
+    // Accepted means queued ONLY; status may later be ACKED. No RAW/EFFECT
+    // events supplied by API, and no physical success inferred from response.
+    reply(root,true,"QUEUED");
+    root["sequence"]=std::to_string(e.request.sequence);
+    root["challenge"]=std::to_string(t.challenge);
+#else
+    reply(root,false,"UNVERIFIED_PROTOCOL_OR_SAFETY");
+#endif
+  }
+  template<class S> void revoke(JsonObject root,const S &boot) {
+    Id val{};
+    if (!decode_id(boot,val) || val!=boot_) return reply(root,false,"INVALID_BOOT");
+#ifdef USE_HOST
+    if (device_) device_->revoke();
+    reply(root,true,"REVOKED_LOCAL_ONLY");
+#else
+    reply(root,false,"NO_REMOTE_ROUTE");
+#endif
+  }
+ private:
+  void reply(JsonObject root,bool accepted,const char *reason) {
+    root["version"]=1;
+    root["accepted"]=accepted; // semantic response, transport success is not effect
+    root["reason"]=reason;
+    root["boot"]=std::to_string(boot_);
+    root["receiver_now_ms"]=std::to_string(esphome::millis_64());
+    root["live_authorized"]=false;
+    root["physical_native_verified"]=false;
+    root["physical_effect_verified"]=false;
+#ifdef USE_HOST
+    root["backend"]="DUMMY_PTY";
+    root["synthetic"]=true;
+    root["state"]=device_?state_name(device_->state()):"DISABLED";
+    root["bus_fault_epoch"]=std::to_string(hub_->bench_fault_epoch());
+#else
+    root["backend"]="NO_VERIFIED_WRITER";
+    root["synthetic"]=false;
+    root["state"]="DISABLED";
+#endif
+  }
+  Hub *hub_{nullptr};
+  Id boot_{};
+  std::function<void(JsonObject)> local_evidence_;
+#ifdef USE_HOST
+  Source source_{};
+  std::unique_ptr<BenchRemoteDevice> device_;
+#endif
+};
+} // namespace ems_m1e
