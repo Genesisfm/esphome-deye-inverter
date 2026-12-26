@@ -20,7 +20,7 @@ struct Evidence {
   // of these fields are derived from a write ACK or supplied by API clients.
   enum class Observation { None, Zero, Charge, Native };
   Observation observation{};
-  Request observed_request{};
+  Request observed_request{}, bounded_request{};
   Time observed_at{};
 };
 class Driver final : private esphome::modbus::ModbusClientDevice {
@@ -33,8 +33,8 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   bool available() const {return bool(provider_);}
   bool confirm_native() {
     auto v=sample(); auto t=now();
-    if (!v.profile_verified || !v.correlated || !guard_.confirm_native(t,v.context,true)) return false;
-    return sequence_.phase()==Phase::Locked;
+    return sequence_.phase()==Phase::Locked && v.profile_verified && v.correlated &&
+           guard_.confirm_native(t,v.context,true);
   }
   Ticket issue() {
     auto v=sample();
@@ -44,7 +44,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   bool submit(const Envelope &intent) {
     auto v=sample();const auto t=now();
     if (busy_ || pending_ || !v.profile_verified || !v.correlated ||
-        !intent.intent.valid(v.limits) || !fits(v,t,intent.request.ticket.deadline,0)) return false;
+        !same(v.bounded_request,intent.request) || !intent.intent.valid(v.limits) || !fits(v,t,intent.request.ticket.deadline,0)) return false;
     auto p=encode(v.dc_goal_w,v.dc_grid_budget_w,
                   std::min(intent.intent.charge_current_a,v.limits.total_charge_a),
                   v.voltage_floor_v,std::min(intent.intent.target_soc,v.limits.target_soc),v.watchdog);
@@ -89,6 +89,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     }
   }
   void revoke() {
+    if (sequence_.phase()==Phase::Exit || sequence_.phase()==Phase::NativeObservation) return;
     auto v=sample();
     guard_.stop();pending_.reset();
     // Only clean/idle independently qualified exit, never queue it behind
@@ -97,6 +98,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     fault();
   }
  private:
+  static bool same(const Request &a,const Request &b){return a.ticket==b.ticket && a.sequence==b.sequence;}
   static Time now(){return esphome::millis_64();}
   Evidence sample(){return provider_?provider_():Evidence{};}
   bool fits(const Evidence &v,Time t,Time deadline,uint64_t wire_us) const {
@@ -105,7 +107,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
            t<until && v.completion_ms<until-t;
   }
   bool still_valid(const Evidence &v,Time t,uint64_t wire_us) {
-    if (!pending_ || !v.profile_verified || !v.correlated ||
+    if (!pending_ || !v.profile_verified || !v.correlated || !same(v.bounded_request,pending_->request) ||
         !fits(v,t,pending_->request.ticket.deadline,wire_us) ||
         !guard_.tick(t,v.context,v.limits)) return false;
     auto p=encode(v.dc_goal_w,v.dc_grid_budget_w,
