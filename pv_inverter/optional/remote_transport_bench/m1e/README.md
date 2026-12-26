@@ -24,7 +24,7 @@ values in own verification; no upward rounding or optimistic reissue. No API
 caller can supply a trusted limit, lease duration, native confirmation, bus bound,
 BMS/P1 safety Boolean, raw status or physical effect. A transport-level successful
 response only means the call completed: read semantic accepted/reason/state, never
-infer hardware from HTTP/API or QUEUED/ACKED. Ticket deadline is monotone receiver
+infer hardware from HTTP/API or QUEUED/ACKED. The host status carries the immutable last accepted ticket/scope/sequence alongside state; this is an observation, not an ACK event timestamp or raw/effect receipt. Ticket deadline is monotone receiver
 time, not HA/UTC. The later real provider must independently bind authorized scope,
 local limits and remaining hazard budget; no current API call establishes them.
 

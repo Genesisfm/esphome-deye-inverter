@@ -161,6 +161,7 @@ class Runtime final : public esphome::Component {
     if (!device_ || !device_->submit(e)) return reply(root,false,"NOT_ADMITTED");
     // Accepted means queued ONLY; status may later be ACKED. No RAW/EFFECT
     // events supplied by API, and no physical success inferred from response.
+    accepted_request_=e.request; // immutable local journal identity, not proof of effect
     reply(root,true,"QUEUED");
     root["sequence"]=std::to_string(e.request.sequence);
     root["challenge"]=std::to_string(t.challenge);
@@ -193,6 +194,20 @@ class Runtime final : public esphome::Component {
     root["synthetic"]=true;
     root["state"]=device_?state_name(device_->state()):"DISABLED";
     root["bus_fault_epoch"]=std::to_string(hub_->bench_fault_epoch());
+    if (accepted_request_) {
+      const auto &r=*accepted_request_;
+      auto receipt=root["last_accepted"].to<JsonObject>();
+      receipt["boot"]=std::to_string(r.ticket.boot);
+      receipt["challenge"]=std::to_string(r.ticket.challenge);
+      receipt["sequence"]=std::to_string(r.sequence);
+      receipt["deadline"]=std::to_string(r.ticket.deadline);
+      receipt["owner"]=std::to_string(r.ticket.scope.owner);
+      receipt["generation"]=std::to_string(r.ticket.scope.generation);
+      receipt["session"]=std::to_string(r.ticket.scope.session);
+      auto rev=receipt["revisions"].to<JsonArray>();
+      for(auto val:r.ticket.scope.revisions) rev.add(std::to_string(val));
+      receipt["state_is_observation_not_event_time"]=true;
+    }
 #else
     root["backend"]="NO_VERIFIED_WRITER";
     root["synthetic"]=false;
@@ -205,6 +220,7 @@ class Runtime final : public esphome::Component {
 #ifdef USE_HOST
   Source source_{};
   std::unique_ptr<BenchRemoteDevice> device_;
+  std::optional<Request> accepted_request_;
 #endif
 };
 } // namespace ems_m1e

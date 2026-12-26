@@ -94,6 +94,10 @@ async def scenario(fd):
                 break
             await asyncio.sleep(.04)
         assert status["state"]=="ACKED" and not status["physical_effect_verified"],status
+        receipt=status["last_accepted"]
+        for field in ("boot","challenge","sequence","deadline","owner","generation","session","revisions"):
+            assert receipt[field]==payload[field],(field,receipt,payload)
+        assert receipt["state_is_observation_not_event_time"]
         assert not (await call("submit",payload))["accepted"]
         assert not (await call("revoke",{"boot":wrong_boot}))["accepted"]
         revoked=await call("revoke",{"boot":boot})
