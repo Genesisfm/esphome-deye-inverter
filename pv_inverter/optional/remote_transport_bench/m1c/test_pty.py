@@ -100,6 +100,21 @@ try:
             for marker in ("WITHIN BOUND FC03","WITHIN BOUND FC16","WRONG FC06 ECHO","IN-FLIGHT CANCEL","OUT OF BOUND FC03"):
                 assert marker in text, text
             assert not select.select([master],[],[],.3)[0], "unexpected additional frame"
+            if "--monitor" in sys.argv[2:]:
+                # Test-only publication at 1s. The monitor must not transmit.
+                quiet(master, 1.5)
+                import re
+                text = Path(logs.name).read_text(errors="replace")
+                lines = [line for line in text.splitlines() if "MONITOR tx=11 " in line]
+                assert lines, text
+                values = {key: int(val) for key, val in re.findall(
+                    r"(tx|pair|unpaired|exc|mismatch|samples|max|open)=([0-9]+)", lines[-1])}
+                assert values["tx"] == 11 and values["open"] == 0, values
+                assert values["pair"] in (6, 7) and values["unpaired"] in (4, 5), values
+                assert values["pair"] + values["unpaired"] == 11, values
+                assert values["samples"] == values["pair"] and values["exc"] == 0, values
+                print("M1D passive monitor counts verified; zero extra wire frames", values)
+
         finally:
             process.terminate()
             try:
