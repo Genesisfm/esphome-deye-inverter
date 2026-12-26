@@ -72,7 +72,7 @@ async def scenario(fd):
         quiet(fd)
         ticket=await call("prepare",scope)
         assert ticket["accepted"] and ticket["reason"]=="TICKET_ISSUED",ticket
-        assert ticket["boot"]==boot and ticket["state"]=="CHALLENGED"
+        assert ticket["boot"]==boot and ticket["state"]=="NATIVE"
         payload=dict(scope,boot=boot,challenge=ticket["challenge"],deadline=ticket["deadline"],
                      sequence="1",requested_grid_mw=1000000,grid_start_budget_mw=800000,
                      requested_solar_charge_mw=300000,charge_current_ma=15000,
@@ -86,14 +86,28 @@ async def scenario(fd):
         quiet(fd)
         ack=await call("submit",payload)
         assert ack["accepted"] and ack["reason"]=="QUEUED",ack
-        expect(fd,[126,6,0,1,0,1])
-        os.write(fd,frame([126,6,0,1,0,1]))
+        def write(reg,value):
+            hi,lo=reg>>8,reg&255
+            expect(fd,[126,16,hi,lo,0,1,2,value>>8,value&255])
+            os.write(fd,frame([126,16,hi,lo,0,1]))
+        def read(reg,value):
+            expect(fd,[126,3,reg>>8,reg&255,0,1])
+            os.write(fd,frame([126,3,2,value>>8,value&255]))
+        def pair(reg,value):
+            write(reg,value)
+            read(reg,value)
+        for reg,value in ((1101,10),(1104,1),(1105,5),(1110,850),(1109,0),(1100,1)):
+            pair(reg,value)
+        read(1101,9)
+        # No positive charge before the separate synthetic zero observation.
+        quiet(fd,.05)
+        pair(1109,65496)
         for _ in range(30):
             status=await call("status")
-            if status["state"]=="ACKED":
+            if status["state"]=="ACTIVE":
                 break
             await asyncio.sleep(.04)
-        assert status["state"]=="ACKED" and not status["physical_effect_verified"],status
+        assert status["state"]=="ACTIVE" and not status["physical_effect_verified"],status
         receipt=status["last_accepted"]
         for field in ("boot","challenge","sequence","deadline","owner","generation","session","revisions"):
             assert receipt[field]==payload[field],(field,receipt,payload)
@@ -101,10 +115,17 @@ async def scenario(fd):
         assert not (await call("submit",payload))["accepted"]
         assert not (await call("revoke",{"boot":wrong_boot}))["accepted"]
         revoked=await call("revoke",{"boot":boot})
-        assert revoked["accepted"] and revoked["reason"]=="REVOKED_LOCAL_ONLY" and revoked["state"]=="FAULT_LOCKED",revoked
+        assert revoked["accepted"] and revoked["reason"]=="REVOKED_LOCAL_ONLY" and revoked["state"]=="EXIT",revoked
+        pair(1100,0)
+        for _ in range(30):
+            status=await call("status")
+            if status["state"]=="NATIVE":
+                break
+            await asyncio.sleep(.04)
+        assert status["state"]=="NATIVE" and not status["physical_native_verified"],status
         assert not (await call("prepare",scope))["accepted"]
         quiet(fd,.5)
-        print("M1E NATIVE API PASS: encrypted typed actions, malformed/stale/replay denied, exactly one dummy TX, ACK-only distinct, revoke locked")
+        print("M3B NATIVE API PASS: actual dummy FC16/FC03 staged entry, synthetic effect, explicit exit, invalid/replayed requests rejected")
     finally:
         await client.disconnect()
 

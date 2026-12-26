@@ -39,3 +39,5 @@ modbus:
 remote_m1e:
   id: ems_remote_receiver
   hub_id: bench_hub
+
+  compile_candidate: true

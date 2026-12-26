@@ -7,6 +7,9 @@
 #include "esphome/components/modbus/modbus.h"
 #include "esphome/components/json/json_util.h"
 #include "ems_remote_envelope_fixture.h"
+#ifdef EMS_M3B_FENCED_DRIVER
+#include "m3b_driver.h"
+#endif
 #include <functional>
 #include <memory>
 #include <string>
@@ -105,18 +108,33 @@ class Runtime final : public esphome::Component {
     // All times/caps here are dummy PTY settings, not Deye policy.
     v.context.policy_until=v.context.observations_until=v.safe_until=t+60000;
     v.limits={900,20,90};v.timing_proven=v.correlation_proven=true;v.bounded_completion_ms=50;
+#ifdef EMS_M3B_FENCED_DRIVER
+    // Isolated host only. Dummy PTY, synthetic bounds and physical events.
+    candidate_=std::make_unique<ems_m3b::Driver>(hub_,126,boot_,[this]{return candidate_evidence();});
+    if (!candidate_->confirm_native()) candidate_->revoke();
+#else
     device_=std::make_unique<BenchRemoteDevice>(hub_,source_,boot_,true);
     if (!device_->confirm_native(true)) device_->revoke();
+#endif
 #else
     boot_=(Id(esp_random())<<32)|Id(esp_random());
     // Actual receiver boot identity, but no verified hardware register map,
     // independent timing bound, local authority or native watchdog proof.
-    // No ModbusClientDevice constructed. Cannot be armed by native API.
+    // Candidate driver has no trusted provider and cannot be armed by native API.
+#ifdef EMS_M3B_FENCED_DRIVER
+    candidate_=std::make_unique<ems_m3b::Driver>(hub_,1,boot_);
+#endif
 #endif
   }
   void loop() override {
 #ifdef USE_HOST
+#ifdef EMS_M3B_FENCED_DRIVER
+    if (candidate_) candidate_->tick();
+#else
     if (device_) device_->tick();
+#endif
+#elif defined(EMS_M3B_FENCED_DRIVER)
+    if (candidate_) candidate_->tick();
 #endif
   }
   void status(JsonObject root) {
@@ -131,8 +149,12 @@ class Runtime final : public esphome::Component {
     Scope scope{};
     if (!decode_scope(owner,gen,session,revisions,scope)) return reply(root,false,"INVALID_SCOPE");
 #ifdef USE_HOST
-    if (!device_ || !(scope==source_.sample().context.scope)) return reply(root,false,"SCOPE_NOT_AUTHORIZED");
-    auto ticket=device_->issue();
+    if (!(scope==source_.sample().context.scope)) return reply(root,false,"SCOPE_NOT_AUTHORIZED");
+#ifdef EMS_M3B_FENCED_DRIVER
+    auto ticket=candidate_?candidate_->issue():Ticket{};
+#else
+    auto ticket=device_?device_->issue():Ticket{};
+#endif
     if (!ticket.valid()) return reply(root,false,"NOT_ADMITTED");
     reply(root,true,"TICKET_ISSUED");
     root["challenge"]=std::to_string(ticket.challenge);
@@ -158,7 +180,13 @@ class Runtime final : public esphome::Component {
         !decode_intent(grid_mw,budget_mw,solar_mw,charge_ma,ceiling_ma,soc_milli_pct,e.intent))
       return reply(root,false,"INVALID_ENVELOPE");
 #ifdef USE_HOST
+#ifdef EMS_M3B_FENCED_DRIVER
+    const auto old=candidate_request_;
+    candidate_request_=e.request;
+    if (!candidate_ || !candidate_->submit(e)) {candidate_request_=old; return reply(root,false,"NOT_ADMITTED");}
+#else
     if (!device_ || !device_->submit(e)) return reply(root,false,"NOT_ADMITTED");
+#endif
     // Accepted means queued ONLY; status may later be ACKED. No RAW/EFFECT
     // events supplied by API, and no physical success inferred from response.
     accepted_request_=e.request; // immutable local journal identity, not proof of effect
@@ -173,7 +201,11 @@ class Runtime final : public esphome::Component {
     Id val{};
     if (!decode_id(boot,val) || val!=boot_) return reply(root,false,"INVALID_BOOT");
 #ifdef USE_HOST
+#ifdef EMS_M3B_FENCED_DRIVER
+    if (candidate_) candidate_->revoke();
+#else
     if (device_) device_->revoke();
+#endif
     reply(root,true,"REVOKED_LOCAL_ONLY");
 #else
     reply(root,false,"NO_REMOTE_ROUTE");
@@ -192,7 +224,11 @@ class Runtime final : public esphome::Component {
 #ifdef USE_HOST
     root["backend"]="DUMMY_PTY";
     root["synthetic"]=true;
+#ifdef EMS_M3B_FENCED_DRIVER
+    root["state"]=candidate_?candidate_phase(candidate_->phase()):"DISABLED";
+#else
     root["state"]=device_?state_name(device_->state()):"DISABLED";
+#endif
     root["bus_fault_epoch"]=std::to_string(hub_->bench_fault_epoch());
     if (accepted_request_) {
       const auto &r=*accepted_request_;
@@ -209,11 +245,61 @@ class Runtime final : public esphome::Component {
       receipt["state_is_observation_not_event_time"]=true;
     }
 #else
+    #ifdef EMS_M3B_FENCED_DRIVER
+    root["backend"]="CANDIDATE_DRIVER_LOCKED";
+    root["candidate_provider_installed"]=candidate_ && candidate_->available();
+    #else
     root["backend"]="NO_VERIFIED_WRITER";
+    #endif
     root["synthetic"]=false;
     root["state"]="DISABLED";
 #endif
   }
+#if defined(USE_HOST) && defined(EMS_M3B_FENCED_DRIVER)
+  static const char *candidate_phase(ems_m3b::Phase p) {
+    using P=ems_m3b::Phase;
+    switch(p){
+      case P::Locked:return "NATIVE";
+      case P::Entry:return "ENTRY";
+      case P::ZeroObservation:return "ZERO_OBSERVATION";
+      case P::Charge:return "CHARGE";
+      case P::Renew:return "RENEW";
+      case P::EffectObservation:return "EFFECT_OBSERVATION";
+      case P::Active:return "ACTIVE";
+      case P::Exit:return "EXIT";
+      case P::NativeObservation:return "NATIVE_OBSERVATION";
+      case P::Fault:return "FAULT_LOCKED";
+    }
+    return "UNKNOWN";
+  }
+  ems_m3b::Evidence candidate_evidence(){
+    using P=ems_m3b::Phase;using O=ems_m3b::Evidence::Observation;
+    auto v=source_.sample();const auto t=v.now;
+    auto p=candidate_?candidate_->phase():P::Locked;
+    if(p!=candidate_last_phase_){candidate_last_phase_=p;candidate_phase_at_=t;}
+    ems_m3b::Evidence e{};
+    e.context=v.context;e.limits=v.limits;e.safe_until=v.safe_until;
+    e.completion_ms=12000;e.exit_until=v.safe_until;
+    e.dc_goal_w=e.dc_grid_budget_w=600;e.voltage_floor_v=50;e.watchdog=10;
+    e.profile_verified=e.exit_verified=true;e.correlated=v.correlation_proven;
+    e.bounded_request=candidate_request_;
+    e.context.mode=(p==P::Locked||p==P::Entry||p==P::NativeObservation)?Mode::Native:Mode::Remote;
+    // Explicit synthetic event, delayed after raw observation. Never built into ESP32.
+    if(t>candidate_phase_at_+150){
+      if(p==P::ZeroObservation)e.observation=O::Zero;
+      if(p==P::EffectObservation)e.observation=O::Charge;
+      if(p==P::NativeObservation)e.observation=O::Native;
+      e.observed_at=t;e.observed_request=candidate_request_;
+    }
+    return e;
+  }
+  Request candidate_request_{};
+  ems_m3b::Phase candidate_last_phase_{ems_m3b::Phase::Locked};
+  Time candidate_phase_at_{};
+#endif
+  #ifdef EMS_M3B_FENCED_DRIVER
+  std::unique_ptr<ems_m3b::Driver> candidate_;
+  #endif
   Hub *hub_{nullptr};
   Id boot_{};
   std::function<void(JsonObject)> local_evidence_;
