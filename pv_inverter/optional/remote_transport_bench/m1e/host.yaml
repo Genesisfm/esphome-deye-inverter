@@ -15,8 +15,13 @@ api:
   encryption:
     key: "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=" # isolated CI only
 
+substitutions:
+  ems_monitor_hub: bench_hub
+  ems_monitor_slave: '126'
+
 packages:
   actions: !include api_actions.yaml
+  timing: !include ../../../ems_modbus_timing_monitor.yaml
 
 external_components:
   - source:
@@ -41,3 +46,10 @@ remote_m1e:
   hub_id: bench_hub
 
   compile_candidate: true
+  local_evidence: !lambda |-
+    const auto &raw = id(ems_modbus_remote_words);
+    // Test the production monitor through actual dummy wire responses.
+    root["remote_mode_seen"] = raw[1] != 0;
+    root["remote_mode_raw"] = uint16_t(raw[0]);
+    root["watchdog_raw"] = uint16_t(raw[3]);
+    root["mode_request"] = std::to_string(raw[2]);
