@@ -5,6 +5,7 @@ on:
     branches:
       - codex/388-f7a-remote-lease-offline
       - codex/388-f8-remote-envelope-offline
+      - codex/388-m1-remote-prewire-bench
 
 permissions:
   contents: read
@@ -25,3 +26,14 @@ jobs:
       - name: Existing local fallback regression
         if: always()
         run: python3 pv_inverter/optional/test_ems_local_fallback.py
+      - name: Fetch pinned public ESPHome sources (M1 bench only)
+        if: github.ref_name == 'codex/388-m1-remote-prewire-bench'
+        uses: actions/checkout@v4
+        with:
+          repository: esphome/esphome
+          ref: '2026.12.2'
+          path: .m1-upstream
+          persist-credentials: false
+      - name: M1 guarded actual send-path extraction
+        if: github.ref_name == 'codex/388-m1-remote-prewire-bench'
+        run: python3 pv_inverter/optional/remote_transport_bench/test_remote_transport.py .m1-upstream
