@@ -1,0 +1,51 @@
+name: M1e real native API and stock ESP receiver compile
+on:
+  push:
+    branches: [codex/388-m1e-native-api]
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [host, stock]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: esphome/esphome
+          ref: '2026.12.2'
+          path: .api-upstream
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Pin stock ESPHome; patch only dummy host
+        run: |
+          if [ "${{ matrix.build }}" = host ]; then
+            python pv_inverter/optional/remote_transport_bench/m1c/patch_m1c.py .api-upstream
+          fi
+          python -m pip install -e .api-upstream
+          python -m esphome version
+      - name: Verify mirrored guard headers, stage dummy transport only on host
+        run: |
+          dir=pv_inverter/optional/remote_transport_bench/m1e/components/remote_m1e
+          cmp pv_inverter/optional/ems_remote_guard_fixture.h "$dir/ems_remote_guard_fixture.h"
+          cmp pv_inverter/optional/ems_remote_envelope_fixture.h "$dir/ems_remote_envelope_fixture.h"
+          if [ "${{ matrix.build }}" = host ]; then
+            { printf '#include "esphome/core/defines.h"\n'; cat pv_inverter/optional/ems_remote_transport_bench.h; } > "$dir/ems_remote_transport_bench.h"
+          fi
+      - name: Full host compile and encrypted native API + RTU
+        if: matrix.build == 'host'
+        run: |
+          python -m esphome compile pv_inverter/optional/remote_transport_bench/m1e/host.yaml
+          python pv_inverter/optional/remote_transport_bench/m1e/test_native_api.py \
+            pv_inverter/optional/remote_transport_bench/m1e/.esphome/build-host/.pioenvs/m1e-api-pty/program
+      - name: Full stock ESP32 representative installation compile, no upload
+        if: matrix.build == 'stock'
+        run: python -m esphome compile .github/fixtures/deye_remote_api_compile.yaml

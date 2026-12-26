@@ -1,0 +1,41 @@
+# CI host + dummy slave 126 only, not a real inverter config.
+esphome:
+  name: m1e-api-pty
+  build_path: build-host
+
+host:
+
+logger:
+  level: INFO
+  baud_rate: 115200
+
+api:
+  port: 16053
+  reboot_timeout: 0s
+  encryption:
+    key: "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=" # isolated CI only
+
+packages:
+  actions: !include api_actions.yaml
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [remote_m1e]
+
+uart:
+  id: bench_uart
+  port: /tmp/ems-m1e-rtu
+  baud_rate: 9600
+  stop_bits: 1
+
+modbus:
+  id: bench_hub
+  uart_id: bench_uart
+  send_wait_time: 300ms
+  turnaround_time: 30ms
+
+remote_m1e:
+  id: ems_remote_receiver
+  hub_id: bench_hub

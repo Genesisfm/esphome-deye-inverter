@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Actual ESPHome native API over TCP, dummy RTU PTY. No HA/device access."""
+import asyncio
+import json
+import os
+from pathlib import Path
+import pty
+import select
+import subprocess
+import sys
+import tempfile
+import time
+
+from aioesphomeapi import APIClient
+
+LINK=Path("/tmp/ems-m1e-rtu")
+KEY="AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
+
+
+def frame(data):
+    crc=0xFFFF
+    for byte in data:
+        crc^=byte
+        for _ in range(8):
+            crc=(crc>>1) ^ (0xA001 if crc&1 else 0)
+    return bytes(data)+crc.to_bytes(2,"little")
+
+
+def expect(fd,pdu):
+    wanted=frame(pdu)
+    out=bytearray()
+    end=time.monotonic()+3
+    while len(out)<len(wanted):
+        left=end-time.monotonic()
+        assert left>0 and select.select([fd],[],[],left)[0], out.hex()
+        out.extend(os.read(fd,len(wanted)-len(out)))
+    assert bytes(out)==wanted, (out.hex(),wanted.hex())
+
+
+def quiet(fd,seconds=.15):
+    assert not select.select([fd],[],[],seconds)[0], "unexpected dummy RTU frame"
+
+
+async def scenario(fd):
+    for attempt in range(20):
+        client=APIClient("127.0.0.1",16053,noise_psk=KEY,expected_name="m1e-api-pty")
+        try:
+            await asyncio.wait_for(client.connect(login=True),3)
+            break
+        except Exception:
+            await client.disconnect()
+            if attempt==19:
+                raise
+            await asyncio.sleep(.2)
+    try:
+        _,services=await client.list_entities_services()
+        names={s.name:s for s in services}
+        assert {"ems_remote_status","ems_remote_prepare","ems_remote_submit","ems_remote_revoke"} <= names.keys(), names
+        async def call(name,data=None):
+            response=await client.execute_service(names["ems_remote_"+name],data or {},return_response=True,timeout=3)
+            assert response is not None and response.success, response
+            value=json.loads(response.response_data)
+            assert value["live_authorized"] is False and value["physical_effect_verified"] is False, value
+            return value
+        status=await call("status")
+        assert status["backend"]=="DUMMY_PTY" and status["state"]=="NATIVE",status
+        boot=status["boot"]
+        scope=dict(owner="9",generation="1",session="41",revisions=["1","2","3","4","5"])
+        for bad in (dict(scope,owner="09"),dict(scope,owner="18446744073709551616"),
+                    dict(scope,revisions=["1"]),dict(scope,generation="2")):
+            assert not (await call("prepare",bad))["accepted"]
+        quiet(fd)
+        ticket=await call("prepare",scope)
+        assert ticket["accepted"] and ticket["reason"]=="TICKET_ISSUED",ticket
+        assert ticket["boot"]==boot and ticket["state"]=="CHALLENGED"
+        payload=dict(scope,boot=boot,challenge=ticket["challenge"],deadline=ticket["deadline"],
+                     sequence="1",requested_grid_mw=1000000,grid_start_budget_mw=800000,
+                     requested_solar_charge_mw=300000,charge_current_ma=15000,
+                     total_charge_ceiling_ma=20000,target_soc_milli_pct=85000)
+        wrong_boot="1" if boot!="1" else "2"
+        bads=(dict(payload,boot=wrong_boot),dict(payload,deadline="0"),dict(payload,sequence="01"),
+              dict(payload,charge_current_ma=20001),dict(payload,total_charge_ceiling_ma=21000),
+              dict(payload,owner="8"),dict(payload,challenge=str(int(ticket["challenge"])+1)))
+        for bad in bads:
+            assert not (await call("submit",bad))["accepted"],bad
+        quiet(fd)
+        ack=await call("submit",payload)
+        assert ack["accepted"] and ack["reason"]=="QUEUED",ack
+        expect(fd,[126,6,0,1,0,1])
+        os.write(fd,frame([126,6,0,1,0,1]))
+        for _ in range(30):
+            status=await call("status")
+            if status["state"]=="ACKED":
+                break
+            await asyncio.sleep(.04)
+        assert status["state"]=="ACKED" and not status["physical_effect_verified"],status
+        receipt=status["last_accepted"]
+        for field in ("boot","challenge","sequence","deadline","owner","generation","session","revisions"):
+            assert receipt[field]==payload[field],(field,receipt,payload)
+        assert receipt["state_is_observation_not_event_time"]
+        assert not (await call("submit",payload))["accepted"]
+        assert not (await call("revoke",{"boot":wrong_boot}))["accepted"]
+        revoked=await call("revoke",{"boot":boot})
+        assert revoked["accepted"] and revoked["reason"]=="REVOKED_LOCAL_ONLY" and revoked["state"]=="FAULT_LOCKED",revoked
+        assert not (await call("prepare",scope))["accepted"]
+        quiet(fd,.5)
+        print("M1E NATIVE API PASS: encrypted typed actions, malformed/stale/replay denied, exactly one dummy TX, ACK-only distinct, revoke locked")
+    finally:
+        await client.disconnect()
+
+
+if os.path.lexists(LINK):
+    raise RuntimeError("refusing existing PTY path")
+program=Path(sys.argv[1]).resolve(strict=True)
+master,slave=pty.openpty()
+os.symlink(os.ttyname(slave),LINK)
+try:
+    with tempfile.NamedTemporaryFile() as logs:
+        proc=subprocess.Popen(["stdbuf","-oL","-eL",str(program)],stdout=logs,stderr=subprocess.STDOUT)
+        try:
+            asyncio.run(scenario(master))
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            print(Path(logs.name).read_text(errors="replace"))
+finally:
+    LINK.unlink()
+    os.close(master)
+    os.close(slave)
