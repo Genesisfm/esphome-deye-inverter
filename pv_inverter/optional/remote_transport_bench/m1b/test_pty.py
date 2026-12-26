@@ -36,6 +36,10 @@ def expect(fd, pdu):
     assert sent == frame(pdu), f"unexpected RTU request {sent.hex()} vs {frame(pdu).hex()}"
     print("wire TX", sent.hex(), flush=True)
 
+program = Path(sys.argv[1]).resolve(strict=True)
+if not program.is_file() or not os.access(program, os.X_OK):
+    raise RuntimeError(f"Host build executable not found or not executable: {program}")
+
 if os.path.lexists(LINK):
     raise RuntimeError("refusing to replace existing PTY path")
 master, slave = pty.openpty()
@@ -43,7 +47,7 @@ os.symlink(os.ttyname(slave), LINK)
 try:
     with tempfile.NamedTemporaryFile() as logs:
         # stdbuf ensures ESPHome host logs reach the file before exit.
-        process = subprocess.Popen(["stdbuf", "-oL", "-eL", str(Path(sys.argv[1]).resolve())],
+        process = subprocess.Popen(["stdbuf", "-oL", "-eL", str(program)],
                                    stdout=logs, stderr=subprocess.STDOUT)
         try:
             expect(master, [126,3,0,10,0,1]) # denied remote FC06 never transmitted
