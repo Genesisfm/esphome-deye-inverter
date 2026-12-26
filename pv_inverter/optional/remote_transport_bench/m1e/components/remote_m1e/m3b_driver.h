@@ -1,0 +1,174 @@
+// Compiled only against exact M1c-patched 2026.12.2 in candidate CI.
+// Real ModbusClientDevice; no action/config can install a trusted provider.
+#pragma once
+#include "m3b_protocol.h"
+#include "ems_remote_envelope_fixture.h"
+#include "esphome/components/modbus/modbus.h"
+#include "esphome/core/hal.h"
+#include <functional>
+namespace ems_m3b {
+using namespace ems_remote_fixture;
+struct Evidence {
+  Context context{};
+  Limits limits{};
+  Time safe_until{}, completion_ms{}, exit_until{};
+  // Provider-owned DC estimates and independent phase budget, not API AC watts.
+  double dc_goal_w{}, dc_grid_budget_w{}, voltage_floor_v{};
+  uint16_t watchdog{};
+  bool profile_verified{}, correlated{}, exit_verified{};
+  // Independent physical event tied to immutable request after raw read. None
+  // of these fields are derived from a write ACK or supplied by API clients.
+  enum class Observation { None, Zero, Charge, Native };
+  Observation observation{};
+  Request observed_request{};
+  Time observed_at{};
+};
+class Driver final : private esphome::modbus::ModbusClientDevice {
+ public:
+  using Base=esphome::modbus::ModbusClientDevice;
+  using Provider=std::function<Evidence()>;
+  Driver(esphome::modbus::ModbusClientHub *hub,uint8_t slave,Id boot,Provider provider={})
+      :Base(hub,slave),slave_(slave),guard_(boot,bool(provider)),provider_(std::move(provider)) {}
+  Phase phase() const {return sequence_.phase();}
+  bool available() const {return bool(provider_);}
+  bool confirm_native() {
+    auto v=sample(); auto t=now();
+    if (!v.profile_verified || !v.correlated || !guard_.confirm_native(t,v.context,true)) return false;
+    return sequence_.phase()==Phase::Locked;
+  }
+  Ticket issue() {
+    auto v=sample();
+    if (!v.profile_verified || !v.correlated || busy_ || pending_) return {};
+    return guard_.issue(now(),v.context,v.limits);
+  }
+  bool submit(const Envelope &intent) {
+    auto v=sample();const auto t=now();
+    if (busy_ || pending_ || !v.profile_verified || !v.correlated ||
+        !intent.intent.valid(v.limits) || !fits(v,t,intent.request.ticket.deadline,0)) return false;
+    auto p=encode(v.dc_goal_w,v.dc_grid_budget_w,
+                  std::min(intent.intent.charge_current_a,v.limits.total_charge_a),
+                  v.voltage_floor_v,std::min(intent.intent.target_soc,v.limits.target_soc),v.watchdog);
+    if (!p || !guard_.accept(t,v.context,v.limits,intent)) return false;
+    const bool ok=sequence_.phase()==Phase::Active?sequence_.renew(*p):sequence_.begin(*p);
+    if (!ok) { fault();return false; }
+    pending_=intent;plan_=*p;first_=true;return true;
+  }
+  void tick() {
+    if (!provider_) return; // disabled path: no polling, no queue, no TX
+    auto v=sample();const auto t=now();
+    const auto phase=sequence_.phase();
+    if (phase==Phase::Locked || phase==Phase::Fault) return;
+    if (phase==Phase::Exit || phase==Phase::NativeObservation) {
+      if (!exit_ok(v,t)) {fault();return;}
+      if (phase==Phase::NativeObservation && v.observation==Evidence::Observation::Native &&
+          v.observed_at>last_raw_ && v.observed_at<=t && v.context.mode==Mode::Native &&
+          v.context.native_baseline && v.context.transport_drained) {
+        sequence_.native_observed(); return;
+      }
+    } else {
+      if (!v.profile_verified || !v.correlated || !guard_.tick(t,v.context,v.limits)) {
+        revoke();return;
+      }
+      if (pending_) {
+        if (!still_valid(v,t,0)) {revoke();return;}
+        if (phase==Phase::ZeroObservation && observed(v,Evidence::Observation::Zero,t)) {
+          sequence_.zero_observed();
+        } else if (phase==Phase::EffectObservation && observed(v,Evidence::Observation::Charge,t)) {
+          const auto &r=pending_->request;
+          if (!guard_.event(t,v.context,v.limits,r.ticket,r.sequence,Event::RawMatch) ||
+              !guard_.event(t,v.context,v.limits,r.ticket,r.sequence,Event::EffectMatch) ||
+              !sequence_.effect_observed()) {fault();return;}
+          pending_.reset();
+        }
+      }
+    }
+    if (!busy_ && sequence_.next()) {
+      const auto &op=*sequence_.next();auto p=op.pdu();
+      busy_=true;
+      if (!Base::queue_pdu(std::span<const uint8_t>(p.data(),op.size()))) fault();
+    }
+  }
+  void revoke() {
+    auto v=sample();
+    guard_.stop();pending_.reset();
+    // Only clean/idle independently qualified exit, never queue it behind
+    // an unverified command. Otherwise stop refresh and rely on proven expiry.
+    if (!busy_ && exit_ok(v,now()) && sequence_.exit()) return;
+    fault();
+  }
+ private:
+  static Time now(){return esphome::millis_64();}
+  Evidence sample(){return provider_?provider_():Evidence{};}
+  bool fits(const Evidence &v,Time t,Time deadline,uint64_t wire_us) const {
+    const auto until=std::min({deadline,v.safe_until,v.context.policy_until,v.context.observations_until});
+    return v.completion_ms>wire_us/1000+(wire_us%1000!=0) &&
+           t<until && v.completion_ms<until-t;
+  }
+  bool still_valid(const Evidence &v,Time t,uint64_t wire_us) {
+    if (!pending_ || !v.profile_verified || !v.correlated ||
+        !fits(v,t,pending_->request.ticket.deadline,wire_us) ||
+        !guard_.tick(t,v.context,v.limits)) return false;
+    auto p=encode(v.dc_goal_w,v.dc_grid_budget_w,
+                  std::min(pending_->intent.charge_current_a,v.limits.total_charge_a),
+                  v.voltage_floor_v,std::min(pending_->intent.target_soc,v.limits.target_soc),v.watchdog);
+    return p && p->watchdog==plan_.watchdog && p->magnitude>=plan_.magnitude && p->soc>=plan_.soc;
+  }
+  bool observed(const Evidence &v,Evidence::Observation kind,Time t) const {
+    if (!pending_ || v.context.mode!=Mode::Remote || v.observation!=kind ||
+        v.observed_at<=last_raw_ || v.observed_at>t) return false;
+    const auto &r=pending_->request;
+    return v.observed_request.ticket==r.ticket && v.observed_request.sequence==r.sequence;
+  }
+  bool exit_ok(const Evidence &v,Time t) const {
+    return v.profile_verified && v.exit_verified && v.correlated &&
+           v.completion_ms>0 && t<v.exit_until && v.completion_ms<v.exit_until-t;
+  }
+  bool authorize_before_wire(uint8_t addr,std::span<const uint8_t> pdu,uint64_t wire_us) override {
+    auto v=sample();const auto t=now();const auto *op=sequence_.next();
+    bool ok=busy_ && addr==slave_ && op && op->match_request(pdu);
+    if (sequence_.phase()==Phase::Exit)
+      ok=ok && exit_ok(v,t) && v.completion_ms>wire_us/1000+(wire_us%1000!=0);
+    else {
+      ok=ok && still_valid(v,t,wire_us);
+      if (ok && first_) ok=guard_.before_send(t,v.context,v.limits,*pending_);
+    }
+    // Never mutate hub queue from pre-wire hook; denied frame retired by hub.
+    if (!ok) {guard_.stop();sequence_.fault();pending_.reset();}
+    return ok;
+  }
+  void on_sent(uint8_t addr,std::span<const uint8_t> request) override {
+    auto v=sample();const auto *op=sequence_.next();
+    if (!busy_ || addr!=slave_ || !op || !op->match_request(request)) {fault();return;}
+    if (first_ && sequence_.phase()!=Phase::Exit) {
+      if (!pending_ || !guard_.event(now(),v.context,v.limits,pending_->request.ticket,
+                                    pending_->request.sequence,Event::Sent)) fault();
+    }
+  }
+  void on_response(uint8_t addr,std::span<const uint8_t> request,std::span<const uint8_t> response) override {
+    auto v=sample();const auto t=now();const auto *op=sequence_.next();
+    const bool exiting=sequence_.phase()==Phase::Exit;
+    if (!busy_ || addr!=slave_ || !op || (exiting?!exit_ok(v,t):!still_valid(v,t,0))) {fault();return;}
+    const bool read=!op->write;
+    if (!sequence_.response(request,response)) {fault();return;}
+    if (first_ && !exiting) {
+      if (read || !pending_ || !guard_.event(t,v.context,v.limits,pending_->request.ticket,
+                                           pending_->request.sequence,Event::Ack)) {fault();return;}
+      first_=false; // first ACK only, not sequence/raw/effect completion
+    }
+    if (read) last_raw_=t;
+    busy_=false;
+  }
+  void on_not_sent(uint8_t,std::span<const uint8_t>) override {fault();}
+  bool on_no_response(uint8_t,std::span<const uint8_t>) override {fault();return false;}
+  void on_error(uint8_t,std::span<const uint8_t>,esphome::modbus::ExceptionCode) override {fault();}
+  void fault(){guard_.stop();sequence_.fault();pending_.reset();busy_=false;Base::clear_tx_queue_for_device();}
+  uint8_t slave_;
+  EnvelopeFixture guard_;
+  Provider provider_;
+  Sequence sequence_;
+  Plan plan_{};
+  std::optional<Envelope> pending_;
+  Time last_raw_{};
+  bool busy_{},first_{};
+};
+} // namespace ems_m3b
