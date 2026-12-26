@@ -37,7 +37,9 @@ jobs:
           dir=pv_inverter/optional/remote_transport_bench/m1e/components/remote_m1e
           cp pv_inverter/optional/ems_remote_guard_fixture.h "$dir/"
           cp pv_inverter/optional/ems_remote_envelope_fixture.h "$dir/"
-          { printf '#include "esphome/core/defines.h"\n'; cat pv_inverter/optional/ems_remote_transport_bench.h; } > "$dir/ems_remote_transport_bench.h"
+          if [ "${{ matrix.build }}" = host ]; then
+            { printf '#include "esphome/core/defines.h"\n'; cat pv_inverter/optional/ems_remote_transport_bench.h; } > "$dir/ems_remote_transport_bench.h"
+          fi
       - name: Full host compile and encrypted native API + RTU
         if: matrix.build == 'host'
         run: |
