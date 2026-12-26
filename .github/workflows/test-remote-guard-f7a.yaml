@@ -1,9 +1,10 @@
-name: F7A offline host regressions
+name: Remote offline host regressions
 
 on:
   push:
     branches:
       - codex/388-f7a-remote-lease-offline
+      - codex/388-f8-remote-envelope-offline
 
 permissions:
   contents: read
@@ -18,6 +19,9 @@ jobs:
           persist-credentials: false
       - name: F7A Remote lease guard
         run: python3 pv_inverter/optional/test_ems_remote_guard.py
+      - name: F8 typed Remote envelope
+        if: always()
+        run: python3 pv_inverter/optional/test_ems_remote_envelope.py
       - name: Existing local fallback regression
         if: always()
         run: python3 pv_inverter/optional/test_ems_local_fallback.py
