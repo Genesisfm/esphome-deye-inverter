@@ -71,5 +71,4 @@ external_components:
 
 # Requires exact patched ESPHome source; compile only, no admission.
 remote_m1e:
-  id: !extend ems_remote_receiver
   compile_candidate: true
