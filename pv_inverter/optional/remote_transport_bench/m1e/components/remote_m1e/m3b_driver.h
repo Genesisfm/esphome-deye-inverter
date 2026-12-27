@@ -24,6 +24,9 @@ struct Evidence {
   bool profile_verified{}, correlated{}, exit_verified{}, zero_trial_authorized{};
   // Supervised acceptance cutoff only. Cannot satisfy the positive path.
   bool trial_transport_ready{}, observation_current{};
+  // Only the real bounded source handover during already accepted P2 ENTRY.
+  // Not an admission, queue, pre-wire or physical-effect authorization.
+  bool source_handover{};
   // Independent physical event tied to immutable request after raw read. None
   // of these fields are derived from a write ACK or supplied by API clients.
   enum class Observation { None, Zero, Charge, Native, ExpiryNative };
@@ -42,6 +45,13 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
        probe_expiry_(probe_expiry) {}
   Phase phase() const {return sequence_.phase();}
   bool available() const {return bool(provider_);}
+#ifdef USE_HOST
+  // Host-only deterministic injection of the queue/pre-wire interleaving.
+  bool host_entry_queued_not_sent() const {
+    return sequence_.phase()==Phase::Entry && busy_ && !wire_sent_ && !handover_retired_;
+  }
+  unsigned host_handover_retire_count() const {return host_handover_retire_count_;}
+#endif
   Time passive_expiry_until() const {return zero_ticket_?(expiry_until_?expiry_until_:issued_expiry_until_):0;}
   Time last_raw_read_at() const {return last_raw_;}
   bool zero_effect_seen() const {return zero_effect_seen_;}
@@ -63,7 +73,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   Ticket issue_zero(const Scope &scope) { return issue_kind(true,&scope); }
   bool submit_zero(const Envelope &intent) {
     auto v=sample(); const auto t=now();
-    if (!zero_ticket_ || !intent.intent.zero_only || busy_ || pending_ ||
+    if (v.source_handover || !zero_ticket_ || !intent.intent.zero_only || busy_ || pending_ ||
         !v.zero_trial_authorized || !transport_ok(v,true) || !same(v.bounded_request,intent.request) ||
         !intent.intent.valid(v.limits) || !fits(v,t,intent.request.ticket.deadline,0)) return false;
     // Absolute commissioning ceiling, not a watchdog timer setting.
@@ -116,6 +126,12 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     auto v=sample();const auto t=now();
     const auto phase=sequence_.phase();
     if (phase==Phase::Locked || phase==Phase::Fault || phase==Phase::ExpiryObserved) return;
+    if (v.source_handover) {
+      // Wait inside the original ticket and source bounds. An in-flight
+      // request may finish; this tick cannot queue a new wire operation.
+      if (!still_valid(v,t,0,wire_sent_,true)) fault("ENTRY_HANDOVER_EXPIRED_OR_INVALID",&v);
+      return;
+    }
     if (phase==Phase::ExpiryObservation) {
       // Passive evidence may arrive after the write lease ended. Do not
       // renew that lease or equate elapsed time / raw mode zero with TOU.
@@ -206,7 +222,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
  private:
   Ticket issue_kind(bool zero,const Scope *scope=nullptr) {
     auto v=sample();
-    if (!(zero?v.zero_trial_authorized:v.profile_verified) || !transport_ok(v,zero) || busy_ || pending_ ||
+    if (v.source_handover || !(zero?v.zero_trial_authorized:v.profile_verified) || !transport_ok(v,zero) || busy_ || pending_ ||
         (zero && (!scope || !(v.context.scope==*scope) || sequence_.phase()!=Phase::Locked))) return {};
     const auto t=now();
 #ifndef USE_HOST
@@ -247,7 +263,10 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     return v.completion_ms>wire_us/1000+(wire_us%1000!=0) &&
            t<until && v.completion_ms<until-t;
   }
-  bool still_valid(const Evidence &v,Time t,uint64_t wire_us,bool on_wire=false) {
+  bool still_valid(const Evidence &v,Time t,uint64_t wire_us,bool on_wire=false,
+                   bool allow_handover=false) {
+    if (v.source_handover && (!allow_handover || !zero_ticket_ ||
+        sequence_.phase()!=Phase::Entry || v.observation_current)) return false;
     if (!pending_ || !(zero_ticket_?v.zero_trial_authorized:v.profile_verified) || !transport_ok(v,zero_ticket_) || !same(v.bounded_request,pending_->request)) return false;
     const auto deadline=pending_->request.ticket.deadline;
     // The full completion reserve is mandatory at queue and pre-wire. For an
@@ -310,6 +329,13 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
       return ok;
     }
     bool ok=busy_ && addr==slave_ && op && op->match_request(pdu);
+    if (ok && v.source_handover && !wire_sent_ &&
+        still_valid(v,t,wire_us,false,true)) {
+      // The hub retires a denied READY entry without transmitting it. Only
+      // its exact on_not_sent callback can resume the same unsent step.
+      // No queue mutation, new ticket, retry of a sent frame or lease refresh.
+      handover_retired_=true;return false;
+    }
     if (sequence_.phase()==Phase::Exit)
       ok=ok && exit_ok(v,t) && v.completion_ms>wire_us/1000+(wire_us%1000!=0);
     else {
@@ -346,7 +372,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
       return;
     }
     const bool exiting=sequence_.phase()==Phase::Exit;
-    if (!busy_ || addr!=slave_ || !op || (exiting?!exit_ok(v,t):!still_valid(v,t,0,wire_sent_))) {fault("RESPONSE_EVIDENCE_OR_CORRELATION",&v);return;}
+    if (!busy_ || addr!=slave_ || !op || (exiting?!exit_ok(v,t):!still_valid(v,t,0,wire_sent_,wire_sent_))) {fault("RESPONSE_EVIDENCE_OR_CORRELATION",&v);return;}
     const bool read=!op->write;
     const auto reg=op->reg;const auto phase=sequence_.phase();
     if (!sequence_.response(request,response)) {remember_fault("RESPONSE_MISMATCH",&v,reg,phase);fault();return;}
@@ -366,7 +392,18 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     }
 #endif
   }
-  void on_not_sent(uint8_t,std::span<const uint8_t>) override {fault("NOT_SENT");}
+  void on_not_sent(uint8_t addr,std::span<const uint8_t> request) override {
+    const auto *op=sequence_.next();
+    if(handover_retired_ && busy_ && !wire_sent_ && pending_ && zero_ticket_ &&
+       sequence_.phase()==Phase::Entry && addr==slave_ && op && op->match_request(request)) {
+      handover_retired_=busy_=false;
+#ifdef USE_HOST
+      ++host_handover_retire_count_;
+#endif
+      return;
+    }
+    fault("NOT_SENT");
+  }
   bool on_no_response(uint8_t,std::span<const uint8_t>) override {fault("NO_RESPONSE");return false;}
   void on_error(uint8_t,std::span<const uint8_t>,esphome::modbus::ExceptionCode) override {fault("MODBUS_EXCEPTION");}
   // Sticky per-driver first failure. Later EMS revoke cannot replace it.
@@ -379,7 +416,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     first_fault_provider_reason_=v?v->provider_reason:"NOT_SAMPLED";
   }
   void fault(const char *reason="DRIVER_FAULT",const Evidence *v=nullptr){
-    remember_fault(reason,v);guard_.stop();sequence_.fault();pending_.reset();busy_=wire_sent_=expiry_probe_pending_=false;Base::clear_tx_queue_for_device();
+    remember_fault(reason,v);guard_.stop();sequence_.fault();pending_.reset();busy_=wire_sent_=expiry_probe_pending_=handover_retired_=false;Base::clear_tx_queue_for_device();
   }
   uint8_t slave_;
   EnvelopeFixture guard_;
@@ -390,7 +427,10 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   Time last_raw_{}, expiry_until_{}, issued_expiry_until_{};
   uint16_t issued_watchdog_{};
   bool busy_{},wire_sent_{},first_{},zero_ticket_{},zero_effect_seen_{};
-  bool probe_expiry_{},expiry_probe_attempted_{},expiry_probe_pending_{};
+  bool probe_expiry_{},expiry_probe_attempted_{},expiry_probe_pending_{},handover_retired_{};
+#ifdef USE_HOST
+  unsigned host_handover_retire_count_{};
+#endif
   Time expiry_probe_read_at_{};
   uint16_t expiry_probe_mode_{},expiry_probe_watchdog_{};
   const char *first_fault_reason_{},*first_fault_provider_reason_{};

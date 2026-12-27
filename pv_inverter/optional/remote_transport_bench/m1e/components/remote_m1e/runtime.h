@@ -106,6 +106,12 @@ class Runtime final : public esphome::Component {
  public:
   void set_hub(Hub *hub){ hub_=hub; }
   void set_local_evidence(std::function<void(JsonObject)> cb){ local_evidence_=std::move(cb); }
+#ifdef USE_HOST
+  // Isolated native API/PTY integration uses the same packet decoder and
+  // source selector as ESP32. No test heartbeat setter on a physical build.
+  void host_p2_heartbeat(const std::string &value){host_p2_token_=value;}
+  const std::string &host_p2_heartbeat() const {return host_p2_token_;}
+#endif
 #if !defined(USE_HOST) && defined(EMS_M3B_FENCED_DRIVER)
   // Explicit optional commissioning package, never ordinary firmware.
   void set_p2_native_inputs(std::function<P2NativeInputs()> cb){p2_inputs_=std::move(cb);}
@@ -308,6 +314,8 @@ class Runtime final : public esphome::Component {
     o["last_row_count"]=p2_row_count_;
     o["last_bad_row"]=p2_bad_row_;
     o["snapshot_complete_current"]=p2_.complete(wall,now,heartbeat);
+    const auto entry=p2_.entry_window(wall,now,heartbeat,false);
+    o["source_handover"]=entry && !entry->current;
     // Diagnostic-only upper bound. Never grants a driver ticket.
     if(auto window=p2_.source_window(wall,now,heartbeat))
       o["source_window_until_ms"]=std::to_string(window->valid_until_ms);
@@ -465,6 +473,7 @@ class Runtime final : public esphome::Component {
     root["synthetic"]=true;
 #ifdef EMS_M3B_FENCED_DRIVER
     root["state"]=candidate_?candidate_phase(candidate_->phase()):"DISABLED";
+    if(candidate_) root["host_handover_retire_count"]=candidate_->host_handover_retire_count();
 #else
     root["state"]=device_?state_name(device_->state()):"DISABLED";
 #endif
@@ -579,6 +588,29 @@ class Runtime final : public esphome::Component {
       e.expiry_observe_until=candidate_expiry_until_;
     }
     e.context.mode=(p==P::Locked||p==P::Entry||p==P::NativeObservation)?Mode::Native:Mode::Remote;
+    if(const char *scenario=std::getenv("EMS_P2_HANDOVER_CASE");
+       scenario && (p!=P::Locked || p2_.present())) {
+      // Only a test can force token delivery at this exact instruction boundary.
+      // The packet still arrives through the actual HA native API/decoder.
+      if(std::string_view(scenario)=="prewire" && !host_p2_queue_gap_injected_ &&
+         candidate_ && candidate_->host_entry_queued_not_sent()) {
+        host_p2_token_=std::string(32,'b');host_p2_queue_gap_injected_=true;
+      }
+      // The physical clock/packet and token ordering is exercised over the
+      // host's real native API. Only the unrelated hardware inputs are dummy.
+      const auto wall=int64_t(std::time(nullptr));
+      const auto w=p==P::Entry?p2_.entry_window(wall,t,host_p2_token_,true):
+                               p2_.source_window(wall,t,host_p2_token_);
+      if(!w || !ems_p2::pack_values_ok(w->frame,true) ||
+         (p==P::Entry && !ems_p2::baseline_values(w->frame))) {
+        ems_m3b::Evidence invalid{};invalid.provider_reason="P2_SOURCE_OR_PACK_INVALID";
+        return invalid;
+      }
+      e.context.observations_until=std::min(e.context.observations_until,w->valid_until_ms);
+      e.observation_current=w->current;e.source_handover=p==P::Entry && !w->current;
+      e.provider_reason=e.source_handover?"P2_SOURCE_HANDOVER_NO_NEW_WRITES":"P2_CURRENT";
+      e.completion_ms=300; // isolated host RTU timeout; not a physical bound
+    }
     // Explicit synthetic event, delayed after raw observation. Never built into ESP32.
     if(t>candidate_phase_at_+150){
       if(p==P::ZeroObservation)e.observation=O::Zero;
@@ -619,6 +651,7 @@ class Runtime final : public esphome::Component {
   Request candidate_request_{};
   ems_m3b::Phase candidate_last_phase_{ems_m3b::Phase::Locked};
   Time candidate_phase_at_{}, candidate_expiry_until_{};
+  bool host_p2_queue_gap_injected_{};
 #endif
   #ifdef EMS_M3B_FENCED_DRIVER
   std::unique_ptr<ems_m3b::Driver> candidate_;
@@ -655,18 +688,7 @@ class Runtime final : public esphome::Component {
     return std::abs(w.frame.rows[0].value)<=0.5 && std::abs(w.frame.rows[12].value)<=0.5;
   }
   static bool pack_ok(const ems_p2::SourceWindow &w,bool admission) {
-    for(size_t base:{size_t(0),size_t(12)}) {
-      const auto &r=w.frame.rows;
-      if(r[base+3].value!=0 || r[base+4].value<=2.5 || r[base+5].value>=3.6 ||
-         r[base+4].value>r[base+5].value ||
-         std::min(r[base+1].value,r[base+2].value)<2 ||
-         std::max(r[base+1].value,r[base+2].value)>=53 ||
-         r[base+7].value!=1 || r[base+9].value!=1 ||
-         r[base+10].value!=1 || r[base+11].value!=1) return false;
-    }
-    for(size_t i=24;i<27;++i)
-      if(w.frame.rows[i].value>(admission?22:25)) return false;
-    return true;
+    return ems_p2::pack_values_ok(w.frame,admission);
   }
   ems_m3b::Evidence p2_sample() {
     using P=ems_m3b::Phase;using O=ems_m3b::Evidence::Observation;
@@ -676,8 +698,10 @@ class Runtime final : public esphome::Component {
     if (!p2_armed_ || p2_cancelled_ || !p2_inputs_ || t>=p2_expiry_) return e;
     const auto n=p2_inputs_();const auto phase=candidate_->phase();
     const bool passive=phase==P::ExpiryObservation;
+    const bool remote_raw=n.remote[1] && n.remote[0]==1;
     const auto w=passive?p2_.passive_window(n.wall,t,n.heartbeat):
-                         p2_.source_window(n.wall,t,n.heartbeat);
+                 phase==P::Entry?p2_.entry_window(n.wall,t,n.heartbeat,!remote_raw):
+                                 p2_.source_window(n.wall,t,n.heartbeat);
     p2_sample_reason_="P2_NATIVE_OR_JK_P1_EVIDENCE_NOT_READY";
     if(!w) {p2_sample_reason_="P2_SOURCE_WINDOW_NOT_CURRENT";return e;}
     if(!native_ok(n)) {p2_sample_reason_="P2_NATIVE_EVIDENCE_INVALID";return e;}
@@ -694,10 +718,9 @@ class Runtime final : public esphome::Component {
       p2_sample_reason_="P2_BASELINE_NOT_STABLE";
       if(!p2_.stable_baseline(*w)) return e;
     }
-    const bool remote_raw=n.remote[1] && n.remote[0]==1;
     // Recheck the approved test bounds until activation is observed. Do not
     // require the original discharge to remain after the zero command.
-    if(phase==P::Entry && !remote_raw && !ems_p2::baseline_in_bounds(*w)) {
+    if(phase==P::Entry && !remote_raw && !ems_p2::baseline_values(w->frame)) {
       p2_sample_reason_="P2_ENTRY_BASELINE_OUT_OF_BOUNDS";return e;
     }
     const bool native_after=passive && p2_native_at_ &&
@@ -717,6 +740,7 @@ class Runtime final : public esphome::Component {
     e.watchdog=60;e.completion_ms=hub_->p2_trial_completion_ms();
     e.expiry_observe_until=p2_expiry_;e.zero_trial_authorized=true;
     e.trial_transport_ready=true;e.observation_current=w->current;
+    e.source_handover=phase==P::Entry && !w->current;
     e.bounded_request=p2_bound_;
     if(passive && w->current) {
       // Both independent JK report times must be later than the final raw
@@ -729,7 +753,8 @@ class Runtime final : public esphome::Component {
         e.observation=O::ExpiryNative;e.observed_at=p2_native_at_;e.observed_request=p2_bound_;
       }
     }
-    p2_sample_reason_="P2_EVIDENCE_VALID_TICKET_NOT_ADMITTED";
+    p2_sample_reason_=e.source_handover?"P2_SOURCE_HANDOVER_NO_NEW_WRITES":
+                                        "P2_EVIDENCE_VALID_TICKET_NOT_ADMITTED";
     return e;
   }
 #endif
@@ -745,6 +770,7 @@ class Runtime final : public esphome::Component {
   std::function<void(JsonObject)> local_evidence_;
 #ifdef USE_HOST
   Source source_{};
+  std::string host_p2_token_=std::string(32,'a');
   std::unique_ptr<BenchRemoteDevice> device_;
 #endif
   std::optional<Request> accepted_request_;

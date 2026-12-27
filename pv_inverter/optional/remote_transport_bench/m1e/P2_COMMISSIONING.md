@@ -193,3 +193,31 @@ Native baseline need not already be zero. Robert and installer approved at most 
 ### Aborted preflight/entry, 27 December 2026
 
 The first accepted on-installation P2 command was followed by `FAULT_LOCKED/CANCELLED`; the HMI and a new FC03 1100=0 later confirmed normal TOU, but there was no verified zero effect or expiry. The exact initiating cause was not retained. The EMS fault timestamp was close to the short immutable entry-ticket deadline; this is correlation, not proof of cause. The driver now retains the first fault reason, phase, register, receiver time, original ticket deadline and provider reason through a later local revoke. A completed/in-flight P2 entry transaction no longer has to reserve a second full completion interval; every new queue and pre-wire decision still requires the original completion bound, and every response still needs a current source, exact scope and unchanged absolute deadlines. No watchdog, age, native safety limits or physical acceptance criteria changed. Do not retry P2 before CI and existing native-control recovery are verified.
+
+
+### Bounded entry source handover (follow-up to #388)
+
+The HA attribute and independent heartbeat arrive separately, even though
+the packet embeds the trigger token. Strict current-token selection is
+unchanged for admission and every actual queue/pre-wire decision. During an
+already accepted zero-only ENTRY, a complete previous observation can
+temporarily support waiting and accounting for an already transmitted
+correlated response only; it retains its original age and absolute source
+bound. No current source means no new frame. A pre-wire denial during a
+qualified handover may continue the exact unsent step only after the hub's
+matching terminal `on_not_sent` callback, never after a sent/uncertain request.
+No new lease, watchdog refresh, additional write, or automatic exit. No
+change to normal/positive paths, HA mapping, or hard native/BMS/P1 limits.
+Rejected, invalid, stale or regressed sources and an elapsed immutable ticket
+remain fail-closed. A new pending packet is screened for invalid samples and
+hard pack/P1/baseline conditions; it cannot grant authority until current.
+The host native API dummy RTU scenario uses the actual HA packet decoder,
+source selector and entry driver in both publication orders, not a physical
+inverter or verified physical effect. Source-only negative tests retain the
+original clock/age/replay limits. No hardware upload or field authorization.
+
+A separate host-only deterministic interleaving changes the token after a
+frame was queued but before its pre-wire check. The real hub must deny
+transmission and report the exact unsent terminal before the same step can
+continue on a new current packet; the PTY must see no frame during the gap.
+The status completeness flag uses the same strict source selector.
