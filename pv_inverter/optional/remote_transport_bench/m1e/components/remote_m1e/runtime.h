@@ -273,6 +273,8 @@ class Runtime final : public esphome::Component {
       case P::Locked:return "NATIVE";
       case P::Entry:return "ENTRY";
       case P::ZeroObservation:return "ZERO_OBSERVATION";
+      case P::ZeroHold:return "ZERO_HOLD";
+      case P::ZeroRefresh:return "ZERO_REFRESH";
       case P::Charge:return "CHARGE";
       case P::Renew:return "RENEW";
       case P::EffectObservation:return "EFFECT_OBSERVATION";
