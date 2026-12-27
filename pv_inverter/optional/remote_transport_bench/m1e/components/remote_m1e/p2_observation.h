@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <string>
 #include <algorithm>
+#include <optional>
 namespace ems_p2 {
 struct Role { const char *name; const char *unit; double min,max; int kind; };
 inline constexpr std::array<Role,27> roles{{
@@ -53,22 +54,49 @@ class Receiver {
  public:
   // Receiver time is monotonic. UTC is used for source age, not lease authority.
   // Never make an old reported sample younger on a repeated HA message.
-  bool accept(const Frame &f,int64_t wall,uint64_t mono) {
-    if (!token_valid(f.token) || f.captured<=0 || wall<=0 ||
-        (f.captured>wall && f.captured-wall>1) ||
-        wall-f.captured>=12 || f.captured<=highest_capture_ ||
-        f.token==last_token_) return false;
-    // The real HA/ESP second-granularity clocks can straddle a second
-    // boundary. For diagnostic observations only, tolerate exactly one
-    // second of lead, counting two seconds of age instead of negative age.
-    // Keep the 12/30 s cutoffs, original reports and monotonic receive time.
-    // This is NOT a qualified physical lease or authorization clock.
-    initial_age_=wall<f.captured?2:wall-f.captured;
+  bool accept(const Frame &f,int64_t wall,uint64_t mono,uint64_t waited_ms=0) {
+    if (!token_valid(f.token) || f.captured<=0 || wall<f.captured ||
+        f.captured<=highest_capture_ || f.token==last_token_) return false;
+    // A buffered packet cannot become younger while waiting on the UTC clock.
+    const double initial=std::max(double(wall-f.captured),double(waited_ms)/1000.0);
+    if(initial>=12) return false;
+    initial_age_=initial;
     highest_capture_=f.captured; last_token_=f.token;
     frame_=f; received_=mono; wall_at_receive_=wall; present_=true;
     return true;
   }
-  void invalidate() {present_=false;}
+  const char *offer(const Frame &f,int64_t wall,uint64_t mono) {
+    if(!token_valid(f.token) || f.captured<=0 || wall<=0) return "CAPTURE_INVALID";
+    if(f.captured<=highest_offered_ || f.captured<=highest_capture_ ||
+       f.token==last_offered_token_ || f.token==last_token_) return "REPLAY";
+    highest_offered_=f.captured;last_offered_token_=f.token;
+    pending_.reset();
+    if(f.captured>wall) {
+      // Only wait inside the existing observation lifetime. No future-dated
+      // packet can be used as evidence; no clock-offset allowance or lease.
+      if(f.captured-wall>=12) return "CLOCK_BEHIND_CAPTURE";
+      pending_=f;pending_wall_=wall;pending_mono_=mono;
+      return "WAITING_FOR_CLOCK";
+    }
+    if(wall-f.captured>=12) return "CAPTURE_OLD";
+    return accept(f,wall,mono)?"ACCEPTED":"REPLAY";
+  }
+  bool pending() const {return pending_.has_value();}
+  // Called on the normal receiver loop, not on status requests or data polls.
+  const char *poll(int64_t wall,uint64_t mono) {
+    if(!pending_) return nullptr;
+    if(wall<pending_wall_ || mono<pending_mono_) {
+      pending_.reset();return "CLOCK_REGRESSION";
+    }
+    pending_wall_=wall;
+    const auto waited=mono-pending_mono_;
+    if(waited>=12000) {pending_.reset();return "PENDING_EXPIRED";}
+    if(wall<pending_->captured) return nullptr;
+    const bool ok=accept(*pending_,wall,mono,waited);
+    pending_.reset();
+    return ok?"ACCEPTED_AFTER_CLOCK_CATCHUP":"CAPTURE_OLD";
+  }
+  void invalidate() {present_=false;pending_.reset();}
   bool present() const {return present_;}
   const Frame &frame() const {return frame_;}
   // Conservatively account for elapsed receiver time even on a wall-clock setback.
@@ -97,7 +125,12 @@ class Receiver {
  private:
   Frame frame_{};
   std::string last_token_;
-  int64_t highest_capture_{},wall_at_receive_{},initial_age_{};
+  int64_t highest_capture_{},wall_at_receive_{};
+  double initial_age_{};
+  std::optional<Frame> pending_;
+  int64_t highest_offered_{},pending_wall_{};
+  uint64_t pending_mono_{};
+  std::string last_offered_token_;
   uint64_t received_{};
   bool present_{};
 };

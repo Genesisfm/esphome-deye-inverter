@@ -33,20 +33,33 @@ int main() {
   assert(!r.complete(112,13000,next.token));
   r.invalidate();assert(!r.present());
   assert(!r.accept(next,112,13000)); // invalidation does not erase replay floor
-  // Exact field observation: HA capture 1 s ahead of ESP receive UTC.
-  Receiver skew; Frame near=f;
-  assert(!skew.accept(near,98,1000)); // larger discrepancy remains rejected
-  assert(skew.accept(near,99,1000));
-  assert(skew.complete(99,1000,near.token));
-  assert(skew.age(0,99,1000)==3); // original source age + 2 s margin
-  assert(!skew.accept(near,100,2000)); // duplicate does not refresh
-  assert(skew.age(0,100,2000)==4);
-  assert(!skew.complete(99,11000,near.token)); // original 12 s cutoff
-  assert(!skew.complete(98,2000,near.token)); // clock regression
+  // Field evidence: two seconds of UTC offset. No future packet accepted.
+  Receiver delayed; Frame near=f;
+  assert(!delayed.accept(near,98,1000));
+  assert(std::string(delayed.offer(near,98,1000))=="WAITING_FOR_CLOCK");
+  assert(delayed.pending() && !delayed.present());
+  assert(std::string(delayed.offer(near,99,2000))=="REPLAY");
+  assert(!delayed.poll(99,2000));
+  assert(!delayed.present());
+  assert(std::string(delayed.poll(100,3000))=="ACCEPTED_AFTER_CLOCK_CATCHUP");
+  assert(delayed.complete(100,3000,near.token));
+  assert(delayed.age(0,100,3000)==3); // original source age + 2 s wait
+  assert(!delayed.complete(100,13000,near.token)); // original receive lifetime
+  Receiver expired;
+  assert(std::string(expired.offer(near,98,1000))=="WAITING_FOR_CLOCK");
+  assert(std::string(expired.poll(100,13000))=="PENDING_EXPIRED");
+  assert(!expired.present());
+  assert(std::string(expired.offer(near,100,13001))=="REPLAY");
+  Receiver far;
+  assert(std::string(far.offer(near,87,1000))=="CLOCK_BEHIND_CAPTURE");
+  Receiver regression;
+  assert(std::string(regression.offer(near,98,1000))=="WAITING_FOR_CLOCK");
+  assert(std::string(regression.poll(97,2000))=="CLOCK_REGRESSION");
   Frame stale=near; stale.token=std::string(32,'b');stale.captured=105;
   for(auto &s:stale.rows) s.reported=104;
-  stale.rows[0].reported=77; // 28 + 2 s margin = 30 s
-  assert(skew.accept(stale,104,6000));
-  assert(!skew.complete(104,6000,stale.token));
+  stale.rows[0].reported=77; // 28 + 2 s wait = 30 s
+  assert(std::string(delayed.offer(stale,103,6000))=="WAITING_FOR_CLOCK");
+  assert(std::string(delayed.poll(105,8000))=="ACCEPTED_AFTER_CLOCK_CATCHUP");
+  assert(!delayed.complete(105,8000,stale.token));
   std::cout<<"P2 observation source freshness and replay PASS\n";
 }

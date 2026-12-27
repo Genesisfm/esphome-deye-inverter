@@ -18,6 +18,7 @@ packages:
   readback: !include ../../pv_inverter/optional/ems_fallback_readback.yaml
   shadow: !include ../../pv_inverter/optional/ems_local_fallback_shadow.yaml
   timing: !include ../../pv_inverter/optional/ems_modbus_timing_monitor.yaml
+  snapshot: !include ../../pv_inverter/optional/ems_remote_commissioning_snapshot.yaml
   remote_api: !include ../../pv_inverter/optional/ems_remote_mode_api.yaml
   p2_observations: !include ../../pv_inverter/optional/ems_p2_observation.yaml
 

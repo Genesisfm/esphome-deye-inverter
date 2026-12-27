@@ -45,14 +45,15 @@ def quiet(fd,seconds=.15):
     assert not select.select([fd],[],[],seconds)[0], "unexpected dummy RTU frame"
 
 
-def ha_packet():
+def ha_packet(captured=None,token='a'*32):
     # Render the actual shipped HA attribute template with fixture states.
     # HA's Jinja helpers are mimicked only for this isolated native-API test.
     config=yaml.safe_load(Path(__file__).with_name("home_assistant_p2_observation.yaml").read_text())
     template=config["template"][0]["sensor"][0]["attributes"]["packet"]
     roles=re.findall(r"\('([^']+)', '([^']+)'\)",template)
     assert len(roles)==27, roles
-    now=int(time.time())-1
+    now=int(time.time())-1 if captured is None else captured
+    reported=min(now,int(time.time()))
     states={}
     for role,entity in roles:
         if entity.startswith("binary_sensor."):
@@ -67,12 +68,12 @@ def ha_packet():
             value,unit="0.2","s"
         else:
             value,unit="0",""
-        states[entity]=SimpleNamespace(state=value,last_reported=now,
+        states[entity]=SimpleNamespace(state=value,last_reported=reported,
                                        attributes={"unit_of_measurement":unit})
     env=Environment()
     env.filters["to_json"]=lambda v:json.dumps(v,ensure_ascii=False,separators=(",",":"))
     env.globals.update(as_timestamp=lambda t,default=0:t,now=lambda:now,
-                       states=states,trigger=SimpleNamespace(to_state=SimpleNamespace(state="a"*32)))
+                       states=states,trigger=SimpleNamespace(to_state=SimpleNamespace(state=token)))
     return env.from_string(template).render().strip()
 
 
@@ -126,7 +127,20 @@ async def scenario(fd,zero=False):
                     break
                 await asyncio.sleep(.04)
             assert observed["last_reason"]=="PREFIX" and not observed["received"],observed
-            print("P2 HA TEMPLATE + NATIVE ATTRIBUTE RECEIVE PASS")
+            # Field reproduction: capture two seconds ahead of receiver UTC.
+            future=ha_packet(captured=int(time.time())+2,token="b"*32)
+            client.send_home_assistant_state("sensor.ems_p2_observation","packet",future)
+            saw_wait=False
+            for _ in range(100):
+                observed=(await call("status"))["local_observations"]["p2_observations"]
+                saw_wait |= observed["waiting_for_clock"]
+                if observed["last_reason"]=="ACCEPTED_AFTER_CLOCK_CATCHUP":
+                    break
+                await asyncio.sleep(.04)
+            assert saw_wait and observed["last_reason"]=="ACCEPTED_AFTER_CLOCK_CATCHUP",observed
+            assert observed["received"] and observed["accepted_count"]==2,observed
+            assert observed["receiver_wall_s"]>=observed["last_capture_s"],observed
+            print("P2 HA TEMPLATE + NATIVE ATTRIBUTE RECEIVE AND CLOCK CATCHUP PASS")
         boot=status["boot"]
         scope=dict(owner="9",generation="1",session="41",revisions=["1","2","3","4","5"])
         for bad in (dict(scope,owner="09"),dict(scope,owner="18446744073709551616"),

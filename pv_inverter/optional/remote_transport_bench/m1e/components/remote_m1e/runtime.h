@@ -14,6 +14,8 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <ctime>
+#include <string_view>
 #ifdef USE_HOST
 #include "ems_remote_transport_bench.h"
 #include <random>
@@ -128,6 +130,17 @@ class Runtime final : public esphome::Component {
 #endif
   }
   void loop() override {
+    // Buffer is local observation-only. Check its UTC catch-up at most 10 Hz.
+    if(p2_.pending()) {
+      const auto now=esphome::millis_64();
+      if(now>=p2_next_check_) {
+        p2_next_check_=now+100;
+        if(const auto *reason=p2_.poll(int64_t(std::time(nullptr)),now)) {
+          p2_reason_=reason;
+          if(std::string_view(reason)=="ACCEPTED_AFTER_CLOCK_CATCHUP") ++p2_accepted_count_;
+        }
+      }
+    }
 #ifdef USE_HOST
 #ifdef EMS_M3B_FENCED_DRIVER
     if (candidate_) candidate_->tick();
@@ -173,12 +186,9 @@ class Runtime final : public esphome::Component {
     });
     if(!parsed) {p2_.invalidate();return;}
     if(!ems_p2::token_valid(frame.token)) {p2_reason_="TOKEN";p2_.invalidate();return;}
-    if(frame.captured<=0) {p2_reason_="CAPTURE_INVALID";return;}
-    if(frame.captured>wall && frame.captured-wall>1) {p2_reason_="CLOCK_BEHIND_CAPTURE";return;}
-    if(wall-frame.captured>=12) {p2_reason_="CAPTURE_OLD";return;}
-    // Old/duplicate/cached packets cannot advance the accepted capture.
-    if(!p2_.accept(frame,wall,esphome::millis_64())) {p2_reason_="REPLAY";return;}
-    ++p2_accepted_count_;p2_reason_=wall<frame.captured?"ACCEPTED_CLOCK_1S_CONSERVATIVE":"ACCEPTED";
+    // Queue only an observation; never mark future UTC evidence as current.
+    p2_reason_=p2_.offer(frame,wall,esphome::millis_64());
+    if(std::string_view(p2_reason_)=="ACCEPTED") ++p2_accepted_count_;
   }
   void append_p2(JsonObject root,int64_t wall,const std::string &heartbeat) {
     auto o=root["p2_observations"].to<JsonObject>();
@@ -187,6 +197,7 @@ class Runtime final : public esphome::Component {
     o["hardware_control"]=false;
     o["authority_verified"]=false;
     o["received"]=p2_.present();
+    o["waiting_for_clock"]=p2_.pending();
     o["rx_count"]=p2_rx_count_;
     o["accepted_count"]=p2_accepted_count_;
     o["last_reason"]=p2_reason_;
@@ -406,7 +417,7 @@ class Runtime final : public esphome::Component {
   std::unique_ptr<ems_m3b::Driver> candidate_;
   #endif
   ems_p2::Receiver p2_;
-  uint64_t p2_rx_count_{},p2_accepted_count_{};
+  uint64_t p2_rx_count_{},p2_accepted_count_{},p2_next_check_{};
   size_t p2_packet_bytes_{},p2_row_count_{};
   int64_t p2_rx_wall_{},p2_capture_{};
   int p2_bad_row_{-1};
