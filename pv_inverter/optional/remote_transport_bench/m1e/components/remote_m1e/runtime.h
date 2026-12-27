@@ -219,7 +219,7 @@ class Runtime final : public esphome::Component {
     // Candidate driver has no trusted provider and cannot be armed by native API.
 #ifdef EMS_M3B_FENCED_DRIVER
     if(boot_ && p2_inputs_ && hub_->enable_p2_trial_response_fence()) {
-      candidate_=std::make_unique<ems_m3b::Driver>(hub_,1,boot_,[this]{return p2_sample();},true);
+      candidate_=std::make_unique<ems_m3b::Driver>(hub_,1,boot_,[this]{auto e=p2_sample();e.provider_reason=p2_sample_reason_;return e;},true);
     } else candidate_=std::make_unique<ems_m3b::Driver>(hub_,1,boot_);
 #endif
 #endif
@@ -489,6 +489,15 @@ class Runtime final : public esphome::Component {
       arm["transport_trial_ready"]=p2_transport_ready();
       arm["zero_effect_observed"]=candidate_->zero_effect_seen();
       arm["operator_native_confirmation"]=p2_native_at_!=0;
+      if (candidate_->first_fault_reason()) {
+        auto fault=root["p2_first_fault"].to<JsonObject>();
+        fault["reason"]=candidate_->first_fault_reason();
+        fault["provider_reason"]=candidate_->first_fault_provider_reason();
+        fault["receiver_at_ms"]=std::to_string(candidate_->first_fault_at());
+        fault["ticket_deadline_ms"]=std::to_string(candidate_->first_fault_deadline());
+        fault["phase"]=candidate_phase(candidate_->first_fault_phase());
+        fault["register"]=candidate_->first_fault_reg();
+      }
       root["bus_fault_epoch"]=std::to_string(hub_->p2_trial_fault_epoch());
     }
     #else
@@ -670,7 +679,10 @@ class Runtime final : public esphome::Component {
     const auto w=passive?p2_.passive_window(n.wall,t,n.heartbeat):
                          p2_.source_window(n.wall,t,n.heartbeat);
     p2_sample_reason_="P2_NATIVE_OR_JK_P1_EVIDENCE_NOT_READY";
-    if(!w || !native_ok(n) || !pack_ok(*w,!passive) || !p2_transport_ready()) return e;
+    if(!w) {p2_sample_reason_="P2_SOURCE_WINDOW_NOT_CURRENT";return e;}
+    if(!native_ok(n)) {p2_sample_reason_="P2_NATIVE_EVIDENCE_INVALID";return e;}
+    if(!pack_ok(*w,!passive)) {p2_sample_reason_="P2_PACK_OR_P1_LIMIT";return e;}
+    if(!p2_transport_ready()) {p2_sample_reason_="P2_TRANSPORT_NOT_READY";return e;}
     const bool baseline=phase==P::Locked || phase==P::Entry;
     if(phase==P::Locked) {
       p2_sample_reason_="P2_READ_1100_STALE_OR_NOT_NATIVE";
@@ -685,7 +697,9 @@ class Runtime final : public esphome::Component {
     const bool remote_raw=n.remote[1] && n.remote[0]==1;
     // Recheck the approved test bounds until activation is observed. Do not
     // require the original discharge to remain after the zero command.
-    if(phase==P::Entry && !remote_raw && !ems_p2::baseline_in_bounds(*w)) return e;
+    if(phase==P::Entry && !remote_raw && !ems_p2::baseline_in_bounds(*w)) {
+      p2_sample_reason_="P2_ENTRY_BASELINE_OUT_OF_BOUNDS";return e;
+    }
     const bool native_after=passive && p2_native_at_ &&
       candidate_->expiry_probe_read_at() && candidate_->expiry_probe_mode()==0 &&
       n.remote[1] && n.remote[0]==0;
