@@ -91,11 +91,28 @@ inline bool sample_valid(const Role &role, const Sample &s,int64_t capture) {
 // Sign follows the observed JK source (negative = discharge). A small
 // near-zero tolerance is unchanged; genuine charging is not admitted.
 inline bool baseline_current(double a) { return std::isfinite(a) && a>=-15 && a<=0.5; }
+inline bool baseline_values(const Frame &f) {
+  return baseline_current(f.rows[0].value) && baseline_current(f.rows[12].value) &&
+         f.rows[24].value<=10 && f.rows[25].value<=10 && f.rows[26].value<=10;
+}
 inline bool baseline_in_bounds(const SourceWindow &w) {
-  return w.current && baseline_current(w.frame.rows[0].value) &&
-         baseline_current(w.frame.rows[12].value) &&
-         w.frame.rows[24].value<=10 && w.frame.rows[25].value<=10 &&
-         w.frame.rows[26].value<=10;
+  return w.current && baseline_values(w.frame);
+}
+// Identical hard pack/P1 checks for current observations and for detecting
+// disqualifying values in a not-yet-current packet. The latter never admits.
+inline bool pack_values_ok(const Frame &f,bool admission) {
+  for(size_t base:{size_t(0),size_t(12)}) {
+    const auto &r=f.rows;
+    if(r[base+3].value!=0 || r[base+4].value<=2.5 || r[base+5].value>=3.6 ||
+       r[base+4].value>r[base+5].value ||
+       std::min(r[base+1].value,r[base+2].value)<2 ||
+       std::max(r[base+1].value,r[base+2].value)>=53 ||
+       r[base+7].value!=1 || r[base+9].value!=1 ||
+       r[base+10].value!=1 || r[base+11].value!=1) return false;
+  }
+  for(size_t i=24;i<27;++i)
+    if(f.rows[i].value>(admission?22:25)) return false;
+  return true;
 }
 class StableBaseline {
  public:
@@ -205,6 +222,32 @@ class Receiver {
   // completion bound, owner authorization or permission to write.
   std::optional<SourceWindow> source_window(int64_t wall,uint64_t mono,const std::string &heartbeat) const {
     return window(wall,mono,heartbeat,false);
+  }
+  // Entry handover is NOT current evidence and must never authorize a new
+  // frame. Keep the prior complete window solely to pause the same accepted
+  // sequence or account for an already transmitted, correlated response.
+  // A rejected/expired packet, clock regression or invalid new source is not
+  // a handover. No added age allowance, no deadline or token renewal.
+  std::optional<SourceWindow> entry_window(int64_t wall,uint64_t mono,
+                                           const std::string &heartbeat,
+                                           bool require_baseline) const {
+    if(auto w=source_window(wall,mono,heartbeat)) return w;
+    if(!token_valid(heartbeat) || (highest_offered_>frame_.captured && !pending_))
+      return std::nullopt;
+    if(pending_) {
+      if(wall<pending_wall_ || mono<pending_mono_ || mono-pending_mono_>=12000 ||
+         (heartbeat!=frame_.token && heartbeat!=pending_->token))
+        return std::nullopt;
+      for(size_t i=0;i<roles.size();++i) {
+        const auto &s=pending_->rows[i]; const auto &role=roles[i];
+        if(!sample_valid(role,s,pending_->captured) ||
+           (role.kind!=2 && double(pending_->captured-s.reported)+(role.kind==1?s.value:0)>=30))
+          return std::nullopt;
+      }
+      if(!pack_values_ok(*pending_,true) || (require_baseline && !baseline_values(*pending_)))
+        return std::nullopt;
+    }
+    return window(wall,mono,heartbeat,true);
   }
   // Only for the passive phase: retain the original absolute source age while
   // the newest token catches up. Not a current effect or write observation.

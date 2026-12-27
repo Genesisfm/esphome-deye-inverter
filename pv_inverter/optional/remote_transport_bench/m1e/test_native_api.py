@@ -77,7 +77,7 @@ def ha_packet(captured=None,token='a'*32):
     return env.from_string(template).render().strip()
 
 
-async def scenario(fd,zero=False,expiry=None):
+async def scenario(fd,zero=False,expiry=None,handover=None):
     for attempt in range(20):
         client=APIClient("127.0.0.1",16053,noise_psk=KEY,expected_name="m1e-api-pty")
         try:
@@ -101,7 +101,32 @@ async def scenario(fd,zero=False,expiry=None):
         status=await call("status")
         assert status["backend"]=="DUMMY_PTY" and status["state"]=="NATIVE",status
         assert not status["local_observations"]["remote_mode_seen"], status
-        if zero and not expiry:
+        if handover:
+            subscriptions=set()
+            subscribed=asyncio.Event()
+            def on_sub(entity,attribute):
+                subscriptions.add((entity,attribute or ""))
+                if {("sensor.ems_p2_observation","packet"),("sensor.ems_safety_heartbeat","")} <= subscriptions:
+                    subscribed.set()
+            client.subscribe_home_assistant_states(on_sub)
+            await asyncio.wait_for(subscribed.wait(),3)
+            def heartbeat(token):
+                client.send_home_assistant_state("sensor.ems_safety_heartbeat","",token)
+            def packet(token,captured):
+                client.send_home_assistant_state("sensor.ems_p2_observation","packet",
+                                                ha_packet(captured=captured,token=token))
+            async def source_state(field):
+                for _ in range(50):
+                    observed=(await call("status"))["local_observations"]["p2_observations"]
+                    if observed[field]:
+                        return observed
+                    await asyncio.sleep(.01)
+                raise AssertionError((field,observed))
+            heartbeat("a"*32)
+            start=int(time.time())-4
+            packet("a"*32,start)
+            await source_state("snapshot_complete_current")
+        if zero and not expiry and not handover:
             # Exercise the actual state attribute subscription and JSON decoder,
             # not a direct C++ Receiver fixture or an actuator API.
             subscribed=asyncio.Event()
@@ -185,8 +210,42 @@ async def scenario(fd,zero=False,expiry=None):
         def pair(reg,value):
             write(reg,value)
             read(reg,value)
-        for reg,value in ((1101,10),(1104,1),(1105,5),(1110,850),(1109,0),(1100,1)):
-            pair(reg,value)
+        if handover:
+            # First command is already on the wire. Introduce the real
+            # independent HA token event before its packet/ACK; the exact
+            # response may be accounted for, but no next FC16/FC03 may start.
+            expect(fd,[126,16,4,0x4d,0,1,2,0,10])
+            if handover=="invalid":
+                client.send_home_assistant_state("sensor.ems_p2_observation","packet","bad-packet")
+                for _ in range(30):
+                    status=await call("status")
+                    if status["state"]=="FAULT_LOCKED":
+                        break
+                    await asyncio.sleep(.01)
+                assert status["state"]=="FAULT_LOCKED",status
+                os.write(fd,frame([126,16,4,0x4d,0,1]))
+                quiet(fd,.25)
+                print("P2 REAL SOURCE INVALID DURING ENTRY: NO FURTHER TX")
+                return
+            heartbeat("b"*32)
+            await source_state("source_handover")
+            os.write(fd,frame([126,16,4,0x4d,0,1]))
+            quiet(fd,.12)
+            packet("b"*32,max(start+1,int(time.time())-1))
+            await source_state("snapshot_complete_current")
+            # Opposite delivery order during the correlated FC03 response.
+            expect(fd,[126,3,4,0x4d,0,1])
+            packet("c"*32,int(time.time()))
+            await source_state("source_handover")
+            os.write(fd,frame([126,3,2,0,10]))
+            quiet(fd,.12)
+            heartbeat("c"*32)
+            await source_state("snapshot_complete_current")
+            for reg,value in ((1104,1),(1105,5),(1110,850),(1109,0),(1100,1)):
+                pair(reg,value)
+        else:
+            for reg,value in ((1101,10),(1104,1),(1105,5),(1110,850),(1109,0),(1100,1)):
+                pair(reg,value)
         read(1101,9)
         # No positive charge before the separate synthetic zero observation.
         quiet(fd,.05)
@@ -199,6 +258,13 @@ async def scenario(fd,zero=False,expiry=None):
                 break
             await asyncio.sleep(.04)
         assert status["state"]==expected and not status["physical_effect_verified"],status
+        if handover:
+            # Entire actual dummy entry completed with only one transmitted
+            # instance of every operation (expect() would reject duplicates).
+            assert status["last_accepted"]["deadline"]==ticket["deadline"],status
+            quiet(fd,.25)
+            print("P2 REAL SOURCE HANDOVER BOTH ORDERS + FULL ZERO ENTRY PASS")
+            return
         if expiry:
             bound=status["passive_expiry_until_ms"]
             assert 0 < int(bound)-int(status["receiver_now_ms"]) < 300000,status
@@ -281,10 +347,14 @@ try:
         expiry=next((a.split("=",1)[1] for a in sys.argv[2:] if a.startswith("--expiry=")),None)
         env=os.environ.copy()
         env.pop("EMS_P2_EXPIRY_CASE",None)
+        env.pop("EMS_P2_HANDOVER_CASE",None)
+        handover=next((a.split("=",1)[1] for a in sys.argv[2:] if a.startswith("--handover=")),None)
         if expiry: env["EMS_P2_EXPIRY_CASE"]=expiry
+        if handover: env["EMS_P2_HANDOVER_CASE"]=handover
         proc=subprocess.Popen(["stdbuf","-oL","-eL",str(program)],stdout=logs,stderr=subprocess.STDOUT,env=env)
         try:
-            asyncio.run(scenario(master,zero=bool(expiry) or '--zero' in sys.argv[2:],expiry=expiry))
+            asyncio.run(scenario(master,zero=bool(expiry or handover) or '--zero' in sys.argv[2:],
+                                 expiry=expiry,handover=handover))
         finally:
             proc.terminate()
             try:

@@ -1,7 +1,7 @@
 name: P2 zero-only candidate sequence and stock lock
 on:
   push:
-    branches: [codex/388-p2-zero-commissioning, codex/388-p2-stable-discharge, codex/388-p2-auto-preflight, codex/388-p2-entry-fault-origin]
+    branches: [codex/388-p2-zero-commissioning, codex/388-p2-stable-discharge, codex/388-p2-auto-preflight, codex/388-p2-entry-fault-origin, codex/388-p2-source-handover]
 concurrency:
   group: p2-esp-${{ github.ref }}
   cancel-in-progress: true
@@ -63,6 +63,10 @@ jobs:
             pv_inverter/optional/remote_transport_bench/m1e/.esphome/build-host/.pioenvs/m1e-api-pty/program
           python pv_inverter/optional/remote_transport_bench/m1e/test_native_api.py \
             pv_inverter/optional/remote_transport_bench/m1e/.esphome/build-host/.pioenvs/m1e-api-pty/program --zero
+          for scenario in normal invalid; do
+            python pv_inverter/optional/remote_transport_bench/m1e/test_native_api.py \
+              pv_inverter/optional/remote_transport_bench/m1e/.esphome/build-host/.pioenvs/m1e-api-pty/program --handover="$scenario"
+          done
           for scenario in verified raw_only foreign; do
             python pv_inverter/optional/remote_transport_bench/m1e/test_native_api.py \
               pv_inverter/optional/remote_transport_bench/m1e/.esphome/build-host/.pioenvs/m1e-api-pty/program --expiry="$scenario"
