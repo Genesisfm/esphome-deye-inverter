@@ -42,5 +42,29 @@ int main() {
   op=*g.next();request=op.pdu();const std::array<uint8_t,4> sentinel{3,2,255,255};
   assert(!g.response({request.data(),op.size()},sentinel));assert(!g.next());
   Sequence h;assert(h.begin(*p));h.fault();assert(!h.next() && !h.renew(*p) && !h.exit());
+  // Actual existing protocol sequencer: zero-only trial never queues nonzero 1109.
+  auto zero_entry=[](Sequence &z){
+    assert(z.begin_zero(10,800)); // isolated test parameters, not hardware settings
+    pair(z,1101,10);pair(z,1104,1);pair(z,1105,5);pair(z,1110,800);
+    pair(z,1109,0);pair(z,1100,1);ack(z,1101,10,false,true);
+    assert(z.phase()==Phase::ZeroObservation && !z.next());
+    assert(!z.refresh_zero_once() && !z.expiry_native_observed());
+    assert(z.zero_observed() && z.phase()==Phase::ZeroHold && !z.next());
+    assert(!z.effect_observed() && !z.renew(Plan{10,800,1}));
+    assert(!z.begin(Plan{10,800,1}) && !z.begin_zero(10,800));
+  };
+  Sequence z;assert(!z.begin_zero(65535,800) && !z.begin_zero(10,0));
+  zero_entry(z);
+  assert(z.refresh_zero_once());
+  assert(!z.refresh_zero_once() && !z.expiry_native_observed());
+  ack(z,1101,10,true);ack(z,1101,10,false,true);
+  assert(z.phase()==Phase::ZeroHold && !z.next() && !z.refresh_zero_once());
+  assert(z.exit());pair(z,1100,0);
+  assert(z.phase()==Phase::NativeObservation && !z.next() && z.native_observed());
+  Sequence expiry;zero_entry(expiry);
+  assert(expiry.expiry_native_observed() && expiry.phase()==Phase::Locked && !expiry.next());
+  Sequence unknown;zero_entry(unknown);unknown.fault();
+  assert(!unknown.expiry_native_observed() && !unknown.refresh_zero_once() && !unknown.next());
+  std::puts("P2 ZERO-ONLY SEQUENCE PASS: no nonzero command; one refresh at most; explicit exit or independently observed expiry required");
   std::puts("M3B PROTOCOL PASS: DC floor, SOC, activation-last, zero/effect separated, refresh delta, exit verification, fault locked");
 }
