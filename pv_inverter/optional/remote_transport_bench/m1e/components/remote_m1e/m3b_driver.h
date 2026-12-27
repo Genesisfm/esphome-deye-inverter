@@ -30,6 +30,7 @@ struct Evidence {
   Observation observation{};
   Request observed_request{}, bounded_request{};
   Time observed_at{};
+  const char *provider_reason{"NOT_REPORTED"};
 };
 class Driver final : private esphome::modbus::ModbusClientDevice {
  public:
@@ -44,6 +45,12 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   Time passive_expiry_until() const {return zero_ticket_?(expiry_until_?expiry_until_:issued_expiry_until_):0;}
   Time last_raw_read_at() const {return last_raw_;}
   bool zero_effect_seen() const {return zero_effect_seen_;}
+  const char *first_fault_reason() const {return first_fault_reason_;}
+  const char *first_fault_provider_reason() const {return first_fault_provider_reason_;}
+  Time first_fault_at() const {return first_fault_at_;}
+  Time first_fault_deadline() const {return first_fault_deadline_;}
+  Phase first_fault_phase() const {return first_fault_phase_;}
+  uint16_t first_fault_reg() const {return first_fault_reg_;}
   Time expiry_probe_read_at() const {return expiry_probe_read_at_;}
   uint16_t expiry_probe_mode() const {return expiry_probe_mode_;}
   uint16_t expiry_probe_watchdog() const {return expiry_probe_watchdog_;}
@@ -112,7 +119,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     if (phase==Phase::ExpiryObservation) {
       // Passive evidence may arrive after the write lease ended. Do not
       // renew that lease or equate elapsed time / raw mode zero with TOU.
-      if (!expiry_observation_ok(v,t)) {fault();return;}
+      if (!expiry_observation_ok(v,t)) {fault("PASSIVE_EVIDENCE_OR_DEADLINE",&v);return;}
 #ifndef USE_HOST
       // Real JK reports can arrive after the write lease ends. Only a fresh,
       // post-entry, scoped physical measurement counts; no writes are armed.
@@ -158,11 +165,11 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
         // Never introduce an automatic mode-off write during the expiry
         // observation. The commissioning observer must independently verify
         // native return or use the qualified independent stop.
-        if (zero_ticket_) fault(); else revoke();
+        if (zero_ticket_) fault("ENTRY_GUARD_OR_EVIDENCE",&v); else revoke();
         return;
       }
       if (pending_) {
-        if (!still_valid(v,t,0)) {if (zero_ticket_) fault(); else revoke();return;}
+        if (!still_valid(v,t,0,wire_sent_)) {if (zero_ticket_) fault("ENTRY_WINDOW_OR_EVIDENCE",&v); else revoke();return;}
         if (phase==Phase::ZeroObservation && observed(v,Evidence::Observation::Zero,t)) {
           sequence_.zero_observed();
           if (zero_ticket_ && expiry_until_) {
@@ -182,19 +189,19 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     }
     if (!busy_ && sequence_.next()) {
       const auto &op=*sequence_.next();auto p=op.pdu();
-      busy_=true;
-      if (!Base::queue_pdu(std::span<const uint8_t>(p.data(),op.size()))) fault();
+      busy_=true;wire_sent_=false;
+      if (!Base::queue_pdu(std::span<const uint8_t>(p.data(),op.size()))) fault("QUEUE_REJECTED",&v);
     }
   }
   void revoke() {
     if (sequence_.phase()==Phase::Exit || sequence_.phase()==Phase::NativeObservation ||
         sequence_.phase()==Phase::ExpiryObserved) return;
     auto v=sample();
-    guard_.stop();pending_.reset();
+    guard_.stop();
     // Only clean/idle independently qualified exit, never queue it behind
     // an unverified command. Otherwise stop refresh and rely on proven expiry.
-    if (!busy_ && exit_ok(v,now()) && sequence_.exit()) return;
-    fault();
+    if (!busy_ && exit_ok(v,now()) && sequence_.exit()) {pending_.reset();return;}
+    fault("REVOKED_LOCAL_ONLY",&v);
   }
  private:
   Ticket issue_kind(bool zero,const Scope *scope=nullptr) {
@@ -240,9 +247,15 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     return v.completion_ms>wire_us/1000+(wire_us%1000!=0) &&
            t<until && v.completion_ms<until-t;
   }
-  bool still_valid(const Evidence &v,Time t,uint64_t wire_us) {
-    if (!pending_ || !(zero_ticket_?v.zero_trial_authorized:v.profile_verified) || !transport_ok(v,zero_ticket_) || !same(v.bounded_request,pending_->request) ||
-        !fits(v,t,pending_->request.ticket.deadline,wire_us) ||
+  bool still_valid(const Evidence &v,Time t,uint64_t wire_us,bool on_wire=false) {
+    if (!pending_ || !(zero_ticket_?v.zero_trial_authorized:v.profile_verified) || !transport_ok(v,zero_ticket_) || !same(v.bounded_request,pending_->request)) return false;
+    const auto deadline=pending_->request.ticket.deadline;
+    // The full completion reserve is mandatory at queue and pre-wire. For an
+    // already sent P2 entry frame, require the same absolute deadlines and every
+    // other guard; its already-started transaction needs no second reserve.
+    const bool completion_only=zero_ticket_ && sequence_.phase()==Phase::Entry && on_wire;
+    const auto until=std::min({deadline,v.safe_until,v.context.policy_until,v.context.observations_until});
+    if (!(completion_only?zero_entry_completion_window(t,until,v.completion_ms):fits(v,t,deadline,wire_us)) ||
         !guard_.tick(t,v.context,v.limits)) return false;
     if (zero_ticket_) {
       const auto phase=sequence_.phase();
@@ -293,7 +306,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     auto v=sample();const auto t=now();const auto *op=sequence_.next();
     if (expiry_probe_pending_ && sequence_.phase()==Phase::ExpiryObservation) {
       const bool ok=busy_ && expiry_probe_matches(addr,pdu) && expiry_probe_fits(v,t,wire_us);
-      if (!ok) {guard_.stop();sequence_.fault();pending_.reset();expiry_probe_pending_=false;}
+      if (!ok) {remember_fault("EXPIRY_PROBE_DENIED",&v);guard_.stop();sequence_.fault();pending_.reset();expiry_probe_pending_=false;}
       return ok;
     }
     bool ok=busy_ && addr==slave_ && op && op->match_request(pdu);
@@ -304,7 +317,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
       if (ok && first_) ok=guard_.before_send(t,v.context,v.limits,*pending_);
     }
     // Never mutate hub queue from pre-wire hook; denied frame retired by hub.
-    if (!ok) {guard_.stop();sequence_.fault();pending_.reset();}
+    if (!ok) {remember_fault("PRE_WIRE_DENIED",&v);guard_.stop();sequence_.fault();pending_.reset();}
     return ok;
   }
   void on_sent(uint8_t addr,std::span<const uint8_t> request) override {
@@ -313,7 +326,8 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
       if (!busy_ || !expiry_probe_matches(addr,request)) fault();
       return;
     }
-    if (!busy_ || addr!=slave_ || !op || !op->match_request(request)) {fault();return;}
+    if (!busy_ || addr!=slave_ || !op || !op->match_request(request)) {fault("SENT_CORRELATION",&v);return;}
+    wire_sent_=true;
     if (first_ && sequence_.phase()!=Phase::Exit) {
       if (!pending_ || !guard_.event(now(),v.context,v.limits,pending_->request.ticket,
                                     pending_->request.sequence,Event::Sent)) fault();
@@ -332,16 +346,17 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
       return;
     }
     const bool exiting=sequence_.phase()==Phase::Exit;
-    if (!busy_ || addr!=slave_ || !op || (exiting?!exit_ok(v,t):!still_valid(v,t,0))) {fault();return;}
+    if (!busy_ || addr!=slave_ || !op || (exiting?!exit_ok(v,t):!still_valid(v,t,0,wire_sent_))) {fault("RESPONSE_EVIDENCE_OR_CORRELATION",&v);return;}
     const bool read=!op->write;
-    if (!sequence_.response(request,response)) {fault();return;}
+    const auto reg=op->reg;const auto phase=sequence_.phase();
+    if (!sequence_.response(request,response)) {remember_fault("RESPONSE_MISMATCH",&v,reg,phase);fault();return;}
     if (first_ && !exiting) {
       if (read || !pending_ || !guard_.event(t,v.context,v.limits,pending_->request.ticket,
                                            pending_->request.sequence,Event::Ack)) {fault();return;}
       first_=false; // first ACK only, not sequence/raw/effect completion
     }
     if (read) last_raw_=t;
-    busy_=false;
+    busy_=wire_sent_=false;
 #ifndef USE_HOST
     if (zero_ticket_ && expiry_until_ && sequence_.phase()==Phase::ZeroObservation) {
       // Raw entry is finished: retire all write authority now, not after a
@@ -351,10 +366,21 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     }
 #endif
   }
-  void on_not_sent(uint8_t,std::span<const uint8_t>) override {fault();}
-  bool on_no_response(uint8_t,std::span<const uint8_t>) override {fault();return false;}
-  void on_error(uint8_t,std::span<const uint8_t>,esphome::modbus::ExceptionCode) override {fault();}
-  void fault(){guard_.stop();sequence_.fault();pending_.reset();busy_=expiry_probe_pending_=false;Base::clear_tx_queue_for_device();}
+  void on_not_sent(uint8_t,std::span<const uint8_t>) override {fault("NOT_SENT");}
+  bool on_no_response(uint8_t,std::span<const uint8_t>) override {fault("NO_RESPONSE");return false;}
+  void on_error(uint8_t,std::span<const uint8_t>,esphome::modbus::ExceptionCode) override {fault("MODBUS_EXCEPTION");}
+  // Sticky per-driver first failure. Later EMS revoke cannot replace it.
+  void remember_fault(const char *reason,const Evidence *v=nullptr,uint16_t reg=0,Phase prior=Phase::Fault) {
+    if (first_fault_reason_) return;
+    first_fault_reason_=reason; first_fault_at_=now();
+    first_fault_phase_=prior==Phase::Fault?sequence_.phase():prior;
+    first_fault_reg_=reg?reg:(sequence_.next()?sequence_.next()->reg:0);
+    first_fault_deadline_=pending_?pending_->request.ticket.deadline:0;
+    first_fault_provider_reason_=v?v->provider_reason:"NOT_SAMPLED";
+  }
+  void fault(const char *reason="DRIVER_FAULT",const Evidence *v=nullptr){
+    remember_fault(reason,v);guard_.stop();sequence_.fault();pending_.reset();busy_=wire_sent_=expiry_probe_pending_=false;Base::clear_tx_queue_for_device();
+  }
   uint8_t slave_;
   EnvelopeFixture guard_;
   Provider provider_;
@@ -363,10 +389,14 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   std::optional<Envelope> pending_;
   Time last_raw_{}, expiry_until_{}, issued_expiry_until_{};
   uint16_t issued_watchdog_{};
-  bool busy_{},first_{},zero_ticket_{},zero_effect_seen_{};
+  bool busy_{},wire_sent_{},first_{},zero_ticket_{},zero_effect_seen_{};
   bool probe_expiry_{},expiry_probe_attempted_{},expiry_probe_pending_{};
   Time expiry_probe_read_at_{};
   uint16_t expiry_probe_mode_{},expiry_probe_watchdog_{};
+  const char *first_fault_reason_{},*first_fault_provider_reason_{};
+  Time first_fault_at_{},first_fault_deadline_{};
+  Phase first_fault_phase_{Phase::Locked};
+  uint16_t first_fault_reg_{};
 };
 } // namespace ems_m3b
 

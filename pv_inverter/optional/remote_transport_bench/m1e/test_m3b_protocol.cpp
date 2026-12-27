@@ -14,6 +14,12 @@ static void ack(Sequence &s,uint16_t reg,uint16_t value,bool write,bool countdow
 }
 static void pair(Sequence &s,uint16_t reg,uint16_t value){ack(s,reg,value,true);ack(s,reg,value,false);}
 int main() {
+  // A completing P2 frame is not required to reserve another transaction.
+  // Same immutable deadline, no grace at/after expiry, no missing bound.
+  assert(zero_entry_completion_window(990,1000,1200));
+  assert(!zero_entry_completion_window(1000,1000,1200));
+  assert(!zero_entry_completion_window(1001,1000,1200));
+  assert(!zero_entry_completion_window(990,1000,0));
   assert(!encode(14.99,1000,30,50,90,10));
   assert(!encode(1000,1000,30,0,90,10));
   assert(!encode(1000,1000,30,50,101,10));

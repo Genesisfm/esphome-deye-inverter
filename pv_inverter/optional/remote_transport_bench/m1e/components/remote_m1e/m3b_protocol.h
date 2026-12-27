@@ -26,6 +26,12 @@ inline std::optional<Plan> encode(double dc_goal_w,double dc_grid_budget_w,doubl
   Plan p{watchdog,uint16_t(std::floor(soc_pct*10)),uint16_t(std::floor(watts/15))};
   return p.valid()?std::optional<Plan>(p):std::nullopt;
 }
+// No extension of the immutable receiver/source deadline. While a frame is
+// already on the wire, merely observe its completion; do not reserve time for
+// another frame. Every new queue/pre-wire decision still requires the bound.
+inline bool zero_entry_completion_window(uint64_t now,uint64_t until,uint64_t bound) {
+  return bound>0 && now<until;
+}
 enum class Phase { Locked, Entry, ZeroObservation, ZeroHold, ZeroRefresh, Charge, Renew, EffectObservation,
                    Active, Exit, NativeObservation, ExpiryObservation, ExpiryObserved, Fault };
 struct Op {
