@@ -53,6 +53,8 @@ jobs:
           python -m esphome compile pv_inverter/optional/remote_transport_bench/m1e/host.yaml
           python pv_inverter/optional/remote_transport_bench/m1e/test_native_api.py \
             pv_inverter/optional/remote_transport_bench/m1e/.esphome/build-host/.pioenvs/m1e-api-pty/program
+          python pv_inverter/optional/remote_transport_bench/m1e/test_native_api.py \
+            pv_inverter/optional/remote_transport_bench/m1e/.esphome/build-host/.pioenvs/m1e-api-pty/program --zero
       - name: Full locked ESP32 candidate compile, no upload
         if: matrix.build == 'stock'
         run: python -m esphome compile .github/fixtures/deye_remote_candidate_compile.yaml

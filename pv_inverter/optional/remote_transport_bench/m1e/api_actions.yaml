@@ -50,3 +50,42 @@ api:
         - api.respond:
             data: !lambda |-
               id(ems_remote_receiver).revoke(root, boot);
+    # Explicit commissioning operations, disabled on stock ESP32.
+    - action: ems_remote_prepare_zero
+      supports_response: only
+      variables:
+        owner: string
+        generation: string
+        session: string
+        revisions: string[]
+      then:
+        - api.respond:
+            data: !lambda |-
+              id(ems_remote_receiver).prepare(root, owner, generation, session, revisions, true);
+    - action: ems_remote_submit_zero
+      supports_response: only
+      variables:
+        boot: string
+        challenge: string
+        deadline: string
+        sequence: string
+        owner: string
+        generation: string
+        session: string
+        revisions: string[]
+        target_soc_milli_pct: int
+      then:
+        - api.respond:
+            data: !lambda |-
+              id(ems_remote_receiver).submit(root, boot, challenge, deadline, sequence, owner, generation,
+                session, revisions, 0, 0, 0, 0, 0, target_soc_milli_pct, true);
+    - action: ems_remote_refresh_zero
+      supports_response: only
+      variables:
+        boot: string
+        challenge: string
+        sequence: string
+      then:
+        - api.respond:
+            data: !lambda |-
+              id(ems_remote_receiver).refresh_zero(root, boot, challenge, sequence);

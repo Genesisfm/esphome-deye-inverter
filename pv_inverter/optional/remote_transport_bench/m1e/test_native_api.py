@@ -41,7 +41,7 @@ def quiet(fd,seconds=.15):
     assert not select.select([fd],[],[],seconds)[0], "unexpected dummy RTU frame"
 
 
-async def scenario(fd):
+async def scenario(fd,zero=False):
     for attempt in range(20):
         client=APIClient("127.0.0.1",16053,noise_psk=KEY,expected_name="m1e-api-pty")
         try:
@@ -71,7 +71,9 @@ async def scenario(fd):
                     dict(scope,revisions=["1"]),dict(scope,generation="2")):
             assert not (await call("prepare",bad))["accepted"]
         quiet(fd)
-        ticket=await call("prepare",scope)
+        prepare_name="prepare_zero" if zero else "prepare"
+        submit_name="submit_zero" if zero else "submit"
+        ticket=await call(prepare_name,scope)
         assert ticket["accepted"] and ticket["reason"]=="TICKET_ISSUED",ticket
         assert ticket["boot"]==boot and ticket["state"]=="NATIVE"
         payload=dict(scope,boot=boot,challenge=ticket["challenge"],deadline=ticket["deadline"],
@@ -85,7 +87,16 @@ async def scenario(fd):
         for bad in bads:
             assert not (await call("submit",bad))["accepted"],bad
         quiet(fd)
-        ack=await call("submit",payload)
+        zero_payload={k:v for k,v in payload.items() if k not in (
+            "requested_grid_mw","grid_start_budget_mw","requested_solar_charge_mw",
+            "charge_current_ma","total_charge_ceiling_ma")}
+        if zero:
+            assert not (await call("submit",payload))["accepted"]
+            assert not (await call("submit_zero",dict(zero_payload,target_soc_milli_pct=0)))["accepted"]
+        else:
+            assert not (await call("submit_zero",zero_payload))["accepted"]
+        quiet(fd)
+        ack=await call(submit_name,zero_payload if zero else payload)
         assert ack["accepted"] and ack["reason"]=="QUEUED",ack
         def write(reg,value):
             hi,lo=reg>>8,reg&255
@@ -102,22 +113,38 @@ async def scenario(fd):
         read(1101,9)
         # No positive charge before the separate synthetic zero observation.
         quiet(fd,.05)
-        pair(1109,65496)
+        if not zero:
+            pair(1109,65496)
+        expected="ZERO_HOLD" if zero else "ACTIVE"
         for _ in range(30):
             status=await call("status")
-            if status["state"]=="ACTIVE":
+            if status["state"]==expected:
                 break
             await asyncio.sleep(.04)
-        assert status["state"]=="ACTIVE" and not status["physical_effect_verified"],status
+        assert status["state"]==expected and not status["physical_effect_verified"],status
+        if zero:
+            quiet(fd,.6) # no automatic positive demand or refresh
+            refresh=dict(boot=boot,challenge=ticket["challenge"],sequence="1")
+            assert not (await call("refresh_zero",dict(refresh,sequence="2")))["accepted"]
+            assert (await call("refresh_zero",refresh))["accepted"]
+            pair(1101,10) # readback 10 is permitted by dummy countdown
+            for _ in range(30):
+                status=await call("status")
+                if status["state"]=="ZERO_HOLD":
+                    break
+                await asyncio.sleep(.04)
+            assert status["state"]=="ZERO_HOLD",status
+            assert not (await call("refresh_zero",refresh))["accepted"]
+            quiet(fd,.6)
         obs=status["local_observations"]
-        assert obs["remote_mode_seen"] and obs["remote_mode_raw"] == 1 and obs["watchdog_raw"] == 9, obs
+        assert obs["remote_mode_seen"] and obs["remote_mode_raw"] == 1 and obs["watchdog_raw"] == (10 if zero else 9), obs
         mode_request=obs["mode_request"]
         assert (await call("status"))["local_observations"]["mode_request"] == mode_request
         receipt=status["last_accepted"]
         for field in ("boot","challenge","sequence","deadline","owner","generation","session","revisions"):
             assert receipt[field]==payload[field],(field,receipt,payload)
         assert receipt["state_is_observation_not_event_time"]
-        assert not (await call("submit",payload))["accepted"]
+        assert not (await call(submit_name,zero_payload if zero else payload))["accepted"]
         assert not (await call("revoke",{"boot":wrong_boot}))["accepted"]
         revoked=await call("revoke",{"boot":boot})
         assert revoked["accepted"] and revoked["reason"]=="REVOKED_LOCAL_ONLY" and revoked["state"]=="EXIT",revoked
@@ -131,7 +158,8 @@ async def scenario(fd):
         assert status["local_observations"]["remote_mode_raw"] == 0, status
         assert not (await call("prepare",scope))["accepted"]
         quiet(fd,.5)
-        print("M3B NATIVE API PASS: actual dummy FC16/FC03 staged entry, synthetic effect, explicit exit, invalid/replayed requests rejected")
+        print("P2 DRIVER PASS: zero only, one refresh, explicit exit" if zero else
+              "M3B NATIVE API PASS: actual dummy FC16/FC03 staged entry, synthetic effect, explicit exit, invalid/replayed requests rejected")
     finally:
         await client.disconnect()
 
@@ -145,7 +173,7 @@ try:
     with tempfile.NamedTemporaryFile() as logs:
         proc=subprocess.Popen(["stdbuf","-oL","-eL",str(program)],stdout=logs,stderr=subprocess.STDOUT)
         try:
-            asyncio.run(scenario(master))
+            asyncio.run(scenario(master,zero='--zero' in sys.argv[2:]))
         finally:
             proc.terminate()
             try:

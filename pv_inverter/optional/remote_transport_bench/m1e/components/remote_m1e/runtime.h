@@ -145,15 +145,15 @@ class Runtime final : public esphome::Component {
     }
   }
   template<class S,class V> void prepare(JsonObject root,const S &owner,const S &gen,
-                                       const S &session,const V &revisions) {
+                                       const S &session,const V &revisions,bool zero=false) {
     Scope scope{};
     if (!decode_scope(owner,gen,session,revisions,scope)) return reply(root,false,"INVALID_SCOPE");
 #ifdef USE_HOST
     if (!(scope==source_.sample().context.scope)) return reply(root,false,"SCOPE_NOT_AUTHORIZED");
 #ifdef EMS_M3B_FENCED_DRIVER
-    auto ticket=candidate_?candidate_->issue():Ticket{};
+    auto ticket=candidate_?(zero?candidate_->issue_zero():candidate_->issue()):Ticket{};
 #else
-    auto ticket=device_?device_->issue():Ticket{};
+    auto ticket=(!zero && device_)?device_->issue():Ticket{};
 #endif
     if (!ticket.valid()) return reply(root,false,"NOT_ADMITTED");
     reply(root,true,"TICKET_ISSUED");
@@ -171,21 +171,26 @@ class Runtime final : public esphome::Component {
   template<class S,class V> void submit(JsonObject root,const S &boot,const S &challenge,
        const S &deadline,const S &sequence,const S &owner,const S &gen,const S &session,
        const V &revisions,int32_t grid_mw,int32_t budget_mw,int32_t solar_mw,
-       int32_t charge_ma,int32_t ceiling_ma,int32_t soc_milli_pct) {
+       int32_t charge_ma,int32_t ceiling_ma,int32_t soc_milli_pct,bool zero=false) {
     Envelope e{};
     auto &t=e.request.ticket;
     if (!decode_id(boot,t.boot) || t.boot!=boot_ || !decode_id(challenge,t.challenge) ||
         !decode_id(deadline,t.deadline) || !decode_id(sequence,e.request.sequence) ||
-        !decode_scope(owner,gen,session,revisions,t.scope) ||
-        !decode_intent(grid_mw,budget_mw,solar_mw,charge_ma,ceiling_ma,soc_milli_pct,e.intent))
+        !decode_scope(owner,gen,session,revisions,t.scope))
+      return reply(root,false,"INVALID_ENVELOPE");
+    if (zero) {
+      if (grid_mw || budget_mw || solar_mw || charge_ma || ceiling_ma ||
+          soc_milli_pct<=0 || soc_milli_pct>100000) return reply(root,false,"INVALID_ENVELOPE");
+      e.intent={0,0,0,0,0,soc_milli_pct/1000.0,true};
+    } else if (!decode_intent(grid_mw,budget_mw,solar_mw,charge_ma,ceiling_ma,soc_milli_pct,e.intent))
       return reply(root,false,"INVALID_ENVELOPE");
 #ifdef USE_HOST
 #ifdef EMS_M3B_FENCED_DRIVER
     const auto old=candidate_request_;
     candidate_request_=e.request;
-    if (!candidate_ || !candidate_->submit(e)) {candidate_request_=old; return reply(root,false,"NOT_ADMITTED");}
+    if (!candidate_ || !(zero?candidate_->submit_zero(e):candidate_->submit(e))) {candidate_request_=old; return reply(root,false,"NOT_ADMITTED");}
 #else
-    if (!device_ || !device_->submit(e)) return reply(root,false,"NOT_ADMITTED");
+    if (zero || !device_ || !device_->submit(e)) return reply(root,false,"NOT_ADMITTED");
 #endif
     // Accepted means queued ONLY; status may later be ACKED. No RAW/EFFECT
     // events supplied by API, and no physical success inferred from response.
@@ -193,6 +198,18 @@ class Runtime final : public esphome::Component {
     reply(root,true,"QUEUED");
     root["sequence"]=std::to_string(e.request.sequence);
     root["challenge"]=std::to_string(t.challenge);
+#else
+    reply(root,false,"UNVERIFIED_PROTOCOL_OR_SAFETY");
+#endif
+  }
+  template<class S> void refresh_zero(JsonObject root,const S &boot,const S &challenge,const S &sequence) {
+    Id b{},c{},n{};
+    if (!decode_id(boot,b) || b!=boot_ || !decode_id(challenge,c) || !decode_id(sequence,n))
+      return reply(root,false,"INVALID_ENVELOPE");
+#if defined(USE_HOST) && defined(EMS_M3B_FENCED_DRIVER)
+    if (!candidate_ || candidate_request_.ticket.challenge!=c || candidate_request_.sequence!=n ||
+        !candidate_->refresh_zero(candidate_request_)) return reply(root,false,"NOT_ADMITTED");
+    reply(root,true,"QUEUED");
 #else
     reply(root,false,"UNVERIFIED_PROTOCOL_OR_SAFETY");
 #endif
@@ -296,7 +313,7 @@ class Runtime final : public esphome::Component {
     e.context=v.context;e.limits=v.limits;e.safe_until=v.safe_until;
     e.completion_ms=12000;e.exit_until=v.safe_until;
     e.dc_goal_w=e.dc_grid_budget_w=600;e.voltage_floor_v=50;e.watchdog=10;
-    e.profile_verified=e.exit_verified=true;e.correlated=v.correlation_proven;
+    e.profile_verified=e.exit_verified=e.zero_trial_authorized=true;e.correlated=v.correlation_proven;
     e.bounded_request=candidate_request_;
     e.context.mode=(p==P::Locked||p==P::Entry||p==P::NativeObservation)?Mode::Native:Mode::Remote;
     // Explicit synthetic event, delayed after raw observation. Never built into ESP32.

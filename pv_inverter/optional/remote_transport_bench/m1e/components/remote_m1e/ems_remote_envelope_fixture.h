@@ -17,7 +17,13 @@ struct Limits {
 struct Intent {
   double requested_grid_w{}, grid_start_budget_w{}, requested_solar_charge_w{},
          charge_current_a{}, total_charge_ceiling_a{}, target_soc{};
+  bool zero_only{};
   bool valid(const Limits &limits) const {
+    // Separate commissioning intent. Never accepted by the normal writer.
+    if (zero_only) return limits.valid() && requested_grid_w==0 &&
+      grid_start_budget_w==0 && requested_solar_charge_w==0 &&
+      charge_current_a==0 && total_charge_ceiling_a==0 &&
+      Limits::positive(target_soc) && target_soc<=limits.target_soc;
     return limits.valid() && Limits::positive(requested_grid_w)
       && Limits::positive(grid_start_budget_w) && std::isfinite(requested_solar_charge_w)
       && requested_solar_charge_w>=0 && Limits::positive(charge_current_a)
@@ -30,7 +36,7 @@ struct Intent {
     return requested_grid_w==r.requested_grid_w && grid_start_budget_w==r.grid_start_budget_w
       && requested_solar_charge_w==r.requested_solar_charge_w
       && charge_current_a==r.charge_current_a && total_charge_ceiling_a==r.total_charge_ceiling_a
-      && target_soc==r.target_soc;
+      && target_soc==r.target_soc && zero_only==r.zero_only;
   }
 };
 struct Envelope {

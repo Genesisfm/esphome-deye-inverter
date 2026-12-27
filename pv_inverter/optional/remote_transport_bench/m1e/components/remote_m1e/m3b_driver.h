@@ -15,7 +15,7 @@ struct Evidence {
   // Provider-owned DC estimates and independent phase budget, not API AC watts.
   double dc_goal_w{}, dc_grid_budget_w{}, voltage_floor_v{};
   uint16_t watchdog{};
-  bool profile_verified{}, correlated{}, exit_verified{};
+  bool profile_verified{}, correlated{}, exit_verified{}, zero_trial_authorized{};
   // Independent physical event tied to immutable request after raw read. None
   // of these fields are derived from a write ACK or supplied by API clients.
   enum class Observation { None, Zero, Charge, Native };
@@ -33,17 +33,30 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   bool available() const {return bool(provider_);}
   bool confirm_native() {
     auto v=sample(); auto t=now();
-    return sequence_.phase()==Phase::Locked && v.profile_verified && v.correlated &&
+    return sequence_.phase()==Phase::Locked && (v.profile_verified || v.zero_trial_authorized) && v.correlated &&
            guard_.confirm_native(t,v.context,true);
   }
-  Ticket issue() {
-    auto v=sample();
-    if (!v.profile_verified || !v.correlated || busy_ || pending_) return {};
-    return guard_.issue(now(),v.context,v.limits);
+  Ticket issue() { return issue_kind(false); }
+  Ticket issue_zero() { return issue_kind(true); }
+  bool submit_zero(const Envelope &intent) {
+    auto v=sample(); const auto t=now();
+    if (!zero_ticket_ || !intent.intent.zero_only || busy_ || pending_ ||
+        !v.zero_trial_authorized || !v.correlated || !same(v.bounded_request,intent.request) ||
+        !intent.intent.valid(v.limits) || !fits(v,t,intent.request.ticket.deadline,0)) return false;
+    const auto soc=uint16_t(std::floor(intent.intent.target_soc*10));
+    if (!soc || v.watchdog<10 || v.watchdog>18000 ||
+        !guard_.accept(t,v.context,v.limits,intent)) return false;
+    if (!sequence_.begin_zero(v.watchdog,soc)) {fault();return false;}
+    pending_=intent;plan_=Plan{v.watchdog,soc,0};first_=true;return true;
+  }
+  bool refresh_zero(const Request &r) {
+    if (!zero_ticket_ || !pending_ || !same(r,pending_->request) || busy_ ||
+        !still_valid(sample(),now(),0)) return false;
+    return sequence_.refresh_zero_once();
   }
   bool submit(const Envelope &intent) {
     auto v=sample();const auto t=now();
-    if (busy_ || pending_ || !v.profile_verified || !v.correlated ||
+    if (zero_ticket_ || intent.intent.zero_only || busy_ || pending_ || !v.profile_verified || !v.correlated ||
         !same(v.bounded_request,intent.request) || !intent.intent.valid(v.limits) || !fits(v,t,intent.request.ticket.deadline,0)) return false;
     auto p=encode(v.dc_goal_w,v.dc_grid_budget_w,
                   std::min(intent.intent.charge_current_a,v.limits.total_charge_a),
@@ -66,11 +79,16 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
         sequence_.native_observed(); return;
       }
     } else {
-      if (!v.profile_verified || !v.correlated || !guard_.tick(t,v.context,v.limits)) {
-        revoke();return;
+      if (!(zero_ticket_?v.zero_trial_authorized:v.profile_verified) || !v.correlated ||
+          !guard_.tick(t,v.context,v.limits)) {
+        // Never introduce an automatic mode-off write during the expiry
+        // observation. The commissioning observer must independently verify
+        // native return or use the qualified independent stop.
+        if (zero_ticket_) fault(); else revoke();
+        return;
       }
       if (pending_) {
-        if (!still_valid(v,t,0)) {revoke();return;}
+        if (!still_valid(v,t,0)) {if (zero_ticket_) fault(); else revoke();return;}
         if (phase==Phase::ZeroObservation && observed(v,Evidence::Observation::Zero,t)) {
           sequence_.zero_observed();
         } else if (phase==Phase::EffectObservation && observed(v,Evidence::Observation::Charge,t)) {
@@ -98,6 +116,14 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     fault();
   }
  private:
+  Ticket issue_kind(bool zero) {
+    auto v=sample();
+    if (!(zero?v.zero_trial_authorized:v.profile_verified) || !v.correlated || busy_ || pending_ ||
+        (zero && sequence_.phase()!=Phase::Locked)) return {};
+    auto ticket=guard_.issue(now(),v.context,v.limits);
+    if (ticket.valid()) zero_ticket_=zero;
+    return ticket;
+  }
   static bool same(const Request &a,const Request &b){return a.ticket==b.ticket && a.sequence==b.sequence;}
   static Time now(){return esphome::millis_64();}
   Evidence sample(){return provider_?provider_():Evidence{};}
@@ -107,9 +133,16 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
            t<until && v.completion_ms<until-t;
   }
   bool still_valid(const Evidence &v,Time t,uint64_t wire_us) {
-    if (!pending_ || !v.profile_verified || !v.correlated || !same(v.bounded_request,pending_->request) ||
+    if (!pending_ || !(zero_ticket_?v.zero_trial_authorized:v.profile_verified) || !v.correlated || !same(v.bounded_request,pending_->request) ||
         !fits(v,t,pending_->request.ticket.deadline,wire_us) ||
         !guard_.tick(t,v.context,v.limits)) return false;
+    if (zero_ticket_) {
+      const auto phase=sequence_.phase();
+      return pending_->intent.zero_only && pending_->intent.valid(v.limits) &&
+             v.watchdog==plan_.watchdog && plan_.magnitude==0 &&
+             uint16_t(std::floor(pending_->intent.target_soc*10))==plan_.soc &&
+             ((phase!=Phase::ZeroHold && phase!=Phase::ZeroRefresh) || v.context.mode==Mode::Remote);
+    }
     auto p=encode(v.dc_goal_w,v.dc_grid_budget_w,
                   std::min(pending_->intent.charge_current_a,v.limits.total_charge_a),
                   v.voltage_floor_v,std::min(pending_->intent.target_soc,v.limits.target_soc),v.watchdog);
@@ -122,7 +155,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     return v.observed_request.ticket==r.ticket && v.observed_request.sequence==r.sequence;
   }
   bool exit_ok(const Evidence &v,Time t) const {
-    return v.profile_verified && v.exit_verified && v.correlated &&
+    return (zero_ticket_?v.zero_trial_authorized:v.profile_verified) && v.exit_verified && v.correlated &&
            v.completion_ms>0 && t<v.exit_until && v.completion_ms<v.exit_until-t;
   }
   bool authorize_before_wire(uint8_t addr,std::span<const uint8_t> pdu,uint64_t wire_us) override {
@@ -171,6 +204,6 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   Plan plan_{};
   std::optional<Envelope> pending_;
   Time last_raw_{};
-  bool busy_{},first_{};
+  bool busy_{},first_{},zero_ticket_{};
 };
 } // namespace ems_m3b
