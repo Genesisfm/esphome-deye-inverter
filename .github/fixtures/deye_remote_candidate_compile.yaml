@@ -69,8 +69,12 @@ external_components:
       type: local
       path: ../../pv_inverter/optional/remote_transport_bench/m1e/components
     components: [remote_m1e]
+  - source:
+      type: local
+      path: ../../pv_inverter/optional/remote_transport_bench/m1c/external_components
+    components: [modbus]
 
 
-# Requires exact patched ESPHome source; compile only, no admission.
+# Tests the deployable exact-version overlay; compile only, no admission.
 remote_m1e:
   compile_candidate: true

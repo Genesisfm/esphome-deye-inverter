@@ -28,10 +28,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Patch only isolated host and candidate builds
-        if: matrix.build != 'stock'
-        run: python pv_inverter/optional/remote_transport_bench/m1c/patch_m1c.py .api-upstream
-      - name: Install exact ESPHome source (stock remains unpatched)
+      - name: Patch isolated host and verify exact deployment overlay
+        if: matrix.build == 'host'
+        run: |
+          python pv_inverter/optional/remote_transport_bench/m1c/patch_m1c.py .api-upstream
+          for file in __init__.py helpers.py modbus.cpp modbus.h modbus_definitions.h modbus_helpers.cpp modbus_helpers.h; do
+            cmp ".api-upstream/esphome/components/modbus/$file" "pv_inverter/optional/remote_transport_bench/m1c/external_components/modbus/$file"
+          done
+      - name: Install exact ESPHome source (candidate and stock remain unpatched)
         run: |
           python -m pip install -e .api-upstream
           python -m esphome version
@@ -63,7 +67,7 @@ jobs:
             python pv_inverter/optional/remote_transport_bench/m1e/test_native_api.py \
               pv_inverter/optional/remote_transport_bench/m1e/.esphome/build-host/.pioenvs/m1e-api-pty/program --expiry="$scenario"
           done
-      - name: Full locked patched ESP32 candidate compile, no upload
+      - name: Full ESP32 candidate compile with deployable Modbus overlay, no upload
         if: matrix.build == 'candidate'
         run: python -m esphome compile .github/fixtures/deye_remote_candidate_compile.yaml
       - name: Full unmodified ESPHome ESP32 observation compile, no upload
