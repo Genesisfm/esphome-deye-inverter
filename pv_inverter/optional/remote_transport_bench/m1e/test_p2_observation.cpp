@@ -78,6 +78,10 @@ int main() {
   assert(window.offer(newer,104,5000)==std::string("WAITING_FOR_CLOCK"));
   assert(!window.source_window(104,5000,f.token)); // old heartbeat also blocked
   assert(!window.source_window(104,5000,newer.token));
+  auto passive=window.passive_window(104,5000,newer.token);
+  assert(passive && !passive->current && passive->valid_until_ms==13000);
+  assert(!window.passive_window(104,5000,f.token));
+  assert(!window.passive_window(112,13000,newer.token));
   assert(window.poll(105,6000)==std::string("ACCEPTED_AFTER_CLOCK_CATCHUP"));
   auto short_window=window.source_window(105,6000,newer.token);
   assert(short_window && short_window->age_s[6]==27 && short_window->valid_until_ms==9000);

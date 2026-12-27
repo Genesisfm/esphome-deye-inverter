@@ -61,9 +61,9 @@ class Sequence {
   // P2 only: explicit zero-demand entry. The existing production encoder
   // still rejects zero. This sequence does not grant physical admission;
   // the qualified commissioning caller must provide independent evidence.
-  bool begin_zero(uint16_t watchdog,uint16_t soc) {
+  bool begin_zero(uint16_t watchdog,uint16_t soc,bool physical=false) {
     if (phase_!=Phase::Locked || watchdog<10 || watchdog>18000 || !soc || soc>1000) return false;
-    return stage(Plan{watchdog,soc,0},true);
+    return stage(Plan{watchdog,soc,0},true,physical);
   }
   bool zero_observed() {
     if (phase_!=Phase::ZeroObservation) return false;
@@ -81,7 +81,7 @@ class Sequence {
   // P2a: irreversible passive wait. There is no operation to send and
   // neither refresh nor explicit exit is available in this observation phase.
   bool observe_expiry() {
-    if (phase_!=Phase::ZeroHold || !zero_only_ || refreshed_ || next()) return false;
+    if ((phase_!=Phase::ZeroHold && phase_!=Phase::ZeroObservation) || !zero_only_ || refreshed_ || next()) return false;
     reset(Phase::ExpiryObservation); return true;
   }
   bool expiry_native_observed() {
@@ -130,9 +130,14 @@ class Sequence {
   }
   void fault(){reset(Phase::Fault);}
  private:
-  bool stage(const Plan &p,bool zero_only) {
+  bool stage(const Plan &p,bool zero_only,bool physical=false) {
     plan_=p; zero_only_=zero_only; refreshed_=false; reset(Phase::Entry);
-    pair(1101,p.watchdog); pair(1104,1); pair(1105,5); pair(1110,p.soc);
+    pair(1101,p.watchdog); pair(1104,1);
+    // Own installation readback and community Power Control=2. P2a keeps
+    // that setting and the existing SOC word untouched, independently reads
+    // both before enabling. No assumption of verified mode-5/SOC behavior.
+    if (physical) {read(1105,2);read(1110,p.soc);}
+    else {pair(1105,5);pair(1110,p.soc);}
     pair(1109,0); pair(1100,1); read(1101,p.watchdog,true);
     return true;
   }

@@ -67,6 +67,13 @@ int main() {
   assert(!expiry.refresh_zero_once() && !expiry.exit());
   assert(expiry.expiry_native_observed() && expiry.phase()==Phase::ExpiryObserved && !expiry.next());
   assert(!expiry.begin_zero(10,800) && !expiry.begin(*p) && !expiry.exit());
+  // Physical trial: leave the current mode-2 and SOC setting intact.
+  Sequence physical;assert(physical.begin_zero(60,800,true));
+  pair(physical,1101,60);pair(physical,1104,1);ack(physical,1105,2,false);
+  ack(physical,1110,800,false);pair(physical,1109,0);pair(physical,1100,1);
+  ack(physical,1101,60,false,true);
+  assert(physical.observe_expiry() && !physical.next() && !physical.refresh_zero_once());
+  assert(physical.expiry_native_observed());
   Sequence unknown;zero_entry(unknown);unknown.fault();
   assert(!unknown.expiry_native_observed() && !unknown.refresh_zero_once() && !unknown.next());
   std::puts("P2 ZERO-ONLY SEQUENCE PASS: no nonzero command; one refresh at most; explicit exit or independently observed expiry required");

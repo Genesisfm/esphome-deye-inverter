@@ -69,7 +69,7 @@ jobs:
           done
       - name: Full ESP32 candidate compile with deployable Modbus overlay, no upload
         if: matrix.build == 'candidate'
-        run: python -m esphome compile .github/fixtures/deye_remote_candidate_compile.yaml
+        run: python -m esphome compile .github/fixtures/deye_remote_p2_supervised_compile.yaml
       - name: Full unmodified ESPHome ESP32 observation compile, no upload
         if: matrix.build == 'stock'
         run: python -m esphome compile .github/fixtures/deye_remote_observation_compile.yaml

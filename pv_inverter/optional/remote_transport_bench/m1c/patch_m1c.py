@@ -24,6 +24,22 @@ def fence(root):
     return true;
   }
   uint64_t bench_fault_epoch() const { return bench_fault_epoch_; }
+#endif
+#ifndef USE_HOST
+  // Explicit supervised P2 only. The configured RTU timeout is an acceptance
+  // cutoff, NOT a proved upper bound on the inverter's physical reply time.
+  bool enable_p2_trial_response_fence() {
+    if (bench_bound_ms_ || waiting_for_response_ || !tx_buffer_.empty() ||
+        !rx_buffer_.empty() || last_send_ != 0 || !send_wait_time_us_) return false;
+    bench_bound_ms_ = (send_wait_time_us_ + 999) / 1000;
+    return true;
+  }
+  uint64_t p2_trial_fault_epoch() const { return bench_fault_epoch_; }
+  uint32_t p2_trial_completion_ms() const {
+    // Per-frame software cutoff plus conservative queue/wire allowance.
+    // Actual queue admission is rechecked immediately before the wire.
+    return bench_bound_ms_ ? bench_bound_ms_ + 1000 : 0;
+  }
 #endif""")
     h = once(h, "  uint32_t send_wait_time_us_{2000000};", """  // Disabled unless the isolated host test explicitly supplies a synthetic
   // hard completion bound. Successful responses assume one reply per request.

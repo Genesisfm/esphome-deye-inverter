@@ -46,6 +46,7 @@ struct SourceWindow {
   Frame frame;
   std::array<double,roles.size()> age_s{};
   uint64_t valid_until_ms{};
+  bool current{true};
 };
 inline bool token_valid(const std::string &s) {
   if(s.size()!=32) return false;
@@ -125,8 +126,18 @@ class Receiver {
   // valid_until_ms is a ceiling on source freshness ONLY, not a Deye expiry,
   // completion bound, owner authorization or permission to write.
   std::optional<SourceWindow> source_window(int64_t wall,uint64_t mono,const std::string &heartbeat) const {
-    if(pending() || highest_offered_>frame_.captured ||
-       !snapshot_current(wall,mono,heartbeat)) return std::nullopt;
+    return window(wall,mono,heartbeat,false);
+  }
+  // Only for the passive phase: retain the original absolute source age while
+  // the newest token catches up. Not a current effect or write observation.
+  std::optional<SourceWindow> passive_window(int64_t wall,uint64_t mono,const std::string &heartbeat) const {
+    return window(wall,mono,heartbeat,true);
+  }
+ private:
+  std::optional<SourceWindow> window(int64_t wall,uint64_t mono,const std::string &heartbeat,bool passive) const {
+    const bool current=!pending() && highest_offered_<=frame_.captured && snapshot_current(wall,mono,heartbeat);
+    if (!current && !(passive && pending_ && pending_->token==heartbeat &&
+         snapshot_current(wall,mono,frame_.token))) return std::nullopt;
     const auto elapsed=std::max(double(wall-wall_at_receive_),double(mono-received_)/1000.0);
     double remaining=12-initial_age_-elapsed;
     SourceWindow out{};
@@ -142,8 +153,10 @@ class Receiver {
     if(mono>std::numeric_limits<uint64_t>::max()-duration) return std::nullopt;
     out.valid_until_ms=mono+duration;
     out.frame=frame_;
+    out.current=current;
     return out;
   }
+ public:
   bool complete(int64_t wall,uint64_t mono,const std::string &heartbeat) const {
     if(!snapshot_current(wall,mono,heartbeat)) return false;
     for(size_t i=0;i<roles.size();++i) {
