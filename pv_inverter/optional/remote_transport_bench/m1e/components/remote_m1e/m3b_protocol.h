@@ -26,7 +26,7 @@ inline std::optional<Plan> encode(double dc_goal_w,double dc_grid_budget_w,doubl
   Plan p{watchdog,uint16_t(std::floor(soc_pct*10)),uint16_t(std::floor(watts/15))};
   return p.valid()?std::optional<Plan>(p):std::nullopt;
 }
-enum class Phase { Locked, Entry, ZeroObservation, Charge, Renew, EffectObservation,
+enum class Phase { Locked, Entry, ZeroObservation, ZeroHold, ZeroRefresh, Charge, Renew, EffectObservation,
                    Active, Exit, NativeObservation, Fault };
 struct Op {
   uint16_t reg{}, value{};
@@ -56,21 +56,40 @@ class Sequence {
   const Op *next() const {return index_<size_?&ops_[index_]:nullptr;}
   bool begin(const Plan &p) {
     if (phase_!=Phase::Locked || !p.valid()) return false;
-    plan_=p; reset(Phase::Entry);
-    pair(1101,p.watchdog); pair(1104,1); pair(1105,5); pair(1110,p.soc);
-    pair(1109,0); pair(1100,1); read(1101,p.watchdog,true);
-    return true;
+    return stage(p,false);
+  }
+  // P2 only: explicit zero-demand entry. The existing production encoder
+  // still rejects zero. This sequence does not grant physical admission;
+  // the qualified commissioning caller must provide independent evidence.
+  bool begin_zero(uint16_t watchdog,uint16_t soc) {
+    if (phase_!=Phase::Locked || watchdog<10 || watchdog>18000 || !soc || soc>1000) return false;
+    return stage(Plan{watchdog,soc,0},true);
   }
   bool zero_observed() {
     if (phase_!=Phase::ZeroObservation) return false;
+    if (zero_only_) { reset(Phase::ZeroHold); return true; }
     reset(Phase::Charge); pair(1109,plan_.charge_word()); return true;
+  }
+  // Optional single, separately observed refresh during a zero-only trial.
+  // Never generated automatically by a poll or tick.
+  bool refresh_zero_once() {
+    if (phase_!=Phase::ZeroHold || !zero_only_ || refreshed_) return false;
+    refreshed_=true; reset(Phase::ZeroRefresh);
+    add({1101,plan_.watchdog,true,false}); read(1101,plan_.watchdog,true);
+    return true;
+  }
+  // State transition only: caller must have independently verified actual
+  // native return after expiry; elapsed time/raw zero alone is insufficient.
+  bool expiry_native_observed() {
+    if (phase_!=Phase::ZeroHold || !zero_only_ || next()) return false;
+    reset(Phase::Locked); return true;
   }
   bool effect_observed() {
     if (phase_!=Phase::EffectObservation) return false;
     reset(Phase::Active); return true;
   }
   bool renew(const Plan &p) {
-    if (phase_!=Phase::Active || !p.valid() || p.watchdog!=plan_.watchdog) return false;
+    if (zero_only_ || phase_!=Phase::Active || !p.valid() || p.watchdog!=plan_.watchdog) return false;
     reset(Phase::Renew);
     if (p.soc!=plan_.soc) pair(1110,p.soc);
     if (p.magnitude!=plan_.magnitude) pair(1109,p.charge_word());
@@ -81,7 +100,7 @@ class Sequence {
     // Caller must independently authorize the exit contract and have a clean,
     // idle bus. Never insert an exit behind an ambiguous in-flight frame.
     if (phase_!=Phase::Active && phase_!=Phase::ZeroObservation &&
-        phase_!=Phase::EffectObservation) return false;
+        phase_!=Phase::ZeroHold && phase_!=Phase::EffectObservation) return false;
     reset(Phase::Exit); pair(1100,0); return true;
   }
   bool native_observed() {
@@ -96,6 +115,7 @@ class Sequence {
     if (++index_==size_) {
       switch (phase_) {
         case Phase::Entry: reset(Phase::ZeroObservation); break;
+        case Phase::ZeroRefresh: reset(Phase::ZeroHold); break;
         case Phase::Charge: case Phase::Renew: reset(Phase::EffectObservation); break;
         case Phase::Exit: reset(Phase::NativeObservation); break;
         default: fault(); return false;
@@ -105,6 +125,12 @@ class Sequence {
   }
   void fault(){reset(Phase::Fault);}
  private:
+  bool stage(const Plan &p,bool zero_only) {
+    plan_=p; zero_only_=zero_only; refreshed_=false; reset(Phase::Entry);
+    pair(1101,p.watchdog); pair(1104,1); pair(1105,5); pair(1110,p.soc);
+    pair(1109,0); pair(1100,1); read(1101,p.watchdog,true);
+    return true;
+  }
   void reset(Phase phase){phase_=phase;size_=index_=0;}
   void add(Op op){ops_[size_++]=op;}
   void read(uint16_t r,uint16_t value,bool countdown=false){add({r,value,false,countdown});}
@@ -112,6 +138,7 @@ class Sequence {
   std::array<Op,16> ops_{};
   size_t index_{},size_{};
   Plan plan_{};
+  bool zero_only_{}, refreshed_{};
   Phase phase_{Phase::Locked};
 };
 } // namespace ems_m3b
