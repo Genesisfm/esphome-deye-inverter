@@ -96,6 +96,20 @@ class Runtime final : public esphome::Component {
  public:
   void set_hub(Hub *hub){ hub_=hub; }
   void set_local_evidence(std::function<void(JsonObject)> cb){ local_evidence_=std::move(cb); }
+#if !defined(USE_HOST) && defined(EMS_M3B_FENCED_DRIVER)
+  // Internal C++ integration point only, before setup. No YAML/API option for
+  // installing authority. The installed qualified provider must independently
+  // establish owner identity, native baseline, safety limits, bounded stop and
+  // physical events. No request parameter or diagnostic flag supplies these.
+  using QualifiedZeroProvider=std::function<ems_m3b::Evidence(const ems_p2::SourceWindow &)>;
+  void set_qualified_zero_provider(QualifiedZeroProvider authority,
+          std::function<int64_t()> wall,std::function<std::string()> heartbeat) {
+    if (candidate_ || boot_) return;
+    zero_authority_=std::move(authority);
+    zero_wall_=std::move(wall);
+    zero_heartbeat_=std::move(heartbeat);
+  }
+#endif
   float get_setup_priority() const override { return esphome::setup_priority::LATE; }
   void setup() override {
 #ifdef USE_HOST
@@ -126,7 +140,17 @@ class Runtime final : public esphome::Component {
     // independent timing bound, local authority or native watchdog proof.
     // Candidate driver has no trusted provider and cannot be armed by native API.
 #ifdef EMS_M3B_FENCED_DRIVER
-    candidate_=std::make_unique<ems_m3b::Driver>(hub_,1,boot_);
+    if(boot_ && zero_authority_ && zero_wall_ && zero_heartbeat_) {
+      candidate_=std::make_unique<ems_m3b::Driver>(hub_,1,boot_,[this] {
+        const auto window=p2_source_window(zero_wall_(),zero_heartbeat_());
+        if (!window) return ems_m3b::Evidence{};
+        auto e=zero_authority_(*window);
+        e.profile_verified=false; // commissioning path can never admit power control
+        // Mandatory additional observation bound, not physical proof.
+        e.context.observations_until=std::min(e.context.observations_until,window->valid_until_ms);
+        return e;
+      });
+    } else candidate_=std::make_unique<ems_m3b::Driver>(hub_,1,boot_);
 #endif
 #endif
   }
@@ -242,21 +266,18 @@ class Runtime final : public esphome::Component {
     Scope scope{};
     if (!decode_scope(owner,gen,session,revisions,scope)) return reply(root,false,"INVALID_SCOPE");
 #ifdef USE_HOST
-    if (!(scope==source_.sample().context.scope)) return reply(root,false,"SCOPE_NOT_AUTHORIZED");
+    if (!zero && !(scope==source_.sample().context.scope)) return reply(root,false,"SCOPE_NOT_AUTHORIZED");
 #ifdef EMS_M3B_FENCED_DRIVER
-    auto ticket=candidate_?(zero?candidate_->issue_zero():candidate_->issue()):Ticket{};
+    auto ticket=candidate_?(zero?candidate_->issue_zero(scope):candidate_->issue()):Ticket{};
 #else
     auto ticket=(!zero && device_)?device_->issue():Ticket{};
 #endif
-    if (!ticket.valid()) return reply(root,false,"NOT_ADMITTED");
-    reply(root,true,"TICKET_ISSUED");
-    root["challenge"]=std::to_string(ticket.challenge);
-    root["deadline"]=std::to_string(ticket.deadline);
-    root["owner"]=std::to_string(ticket.scope.owner);
-    root["generation"]=std::to_string(ticket.scope.generation);
-    root["session"]=std::to_string(ticket.scope.session);
-    auto rev=root["revisions"].to<JsonArray>();
-    for(auto val:ticket.scope.revisions) rev.add(std::to_string(val));
+    reply_ticket(root,ticket);
+#elif defined(EMS_M3B_FENCED_DRIVER)
+    if (!zero || !candidate_ || !candidate_->available())
+      return reply(root,false,"UNVERIFIED_PROTOCOL_OR_SAFETY");
+    auto ticket=candidate_->issue_zero(scope);
+    reply_ticket(root,ticket);
 #else
     reply(root,false,"UNVERIFIED_PROTOCOL_OR_SAFETY");
 #endif
@@ -285,15 +306,20 @@ class Runtime final : public esphome::Component {
 #else
     if (zero || !device_ || !device_->submit(e)) return reply(root,false,"NOT_ADMITTED");
 #endif
-    // Accepted means queued ONLY; status may later be ACKED. No RAW/EFFECT
-    // events supplied by API, and no physical success inferred from response.
-    accepted_request_=e.request; // immutable local journal identity, not proof of effect
+#elif defined(EMS_M3B_FENCED_DRIVER)
+    if (!zero || !candidate_ || !candidate_->available())
+      return reply(root,false,"UNVERIFIED_PROTOCOL_OR_SAFETY");
+    // The local provider must already bind the exact durable owner request.
+    // Unlike the dummy path, never seed provider evidence from the API.
+    if (!candidate_->submit_zero(e)) return reply(root,false,"NOT_ADMITTED");
+#else
+    return reply(root,false,"UNVERIFIED_PROTOCOL_OR_SAFETY");
+#endif
+    // Accepted means queued ONLY; status may later be ACKED.
+    accepted_request_=e.request;
     reply(root,true,"QUEUED");
     root["sequence"]=std::to_string(e.request.sequence);
     root["challenge"]=std::to_string(t.challenge);
-#else
-    reply(root,false,"UNVERIFIED_PROTOCOL_OR_SAFETY");
-#endif
   }
   template<class S> void refresh_zero(JsonObject root,const S &boot,const S &challenge,const S &sequence) {
     Id b{},c{},n{};
@@ -302,6 +328,11 @@ class Runtime final : public esphome::Component {
 #if defined(USE_HOST) && defined(EMS_M3B_FENCED_DRIVER)
     if (!candidate_ || candidate_request_.ticket.challenge!=c || candidate_request_.sequence!=n ||
         !candidate_->refresh_zero(candidate_request_)) return reply(root,false,"NOT_ADMITTED");
+    reply(root,true,"QUEUED");
+#elif defined(EMS_M3B_FENCED_DRIVER)
+    if (!candidate_ || !candidate_->available() || !accepted_request_ ||
+        accepted_request_->ticket.challenge!=c || accepted_request_->sequence!=n ||
+        !candidate_->refresh_zero(*accepted_request_)) return reply(root,false,"NOT_ADMITTED");
     reply(root,true,"QUEUED");
 #else
     reply(root,false,"UNVERIFIED_PROTOCOL_OR_SAFETY");
@@ -328,6 +359,17 @@ class Runtime final : public esphome::Component {
 #endif
   }
  private:
+  void reply_ticket(JsonObject root,const Ticket &ticket) {
+    if (!ticket.valid()) return reply(root,false,"NOT_ADMITTED");
+    reply(root,true,"TICKET_ISSUED");
+    root["challenge"]=std::to_string(ticket.challenge);
+    root["deadline"]=std::to_string(ticket.deadline);
+    root["owner"]=std::to_string(ticket.scope.owner);
+    root["generation"]=std::to_string(ticket.scope.generation);
+    root["session"]=std::to_string(ticket.scope.session);
+    auto rev=root["revisions"].to<JsonArray>();
+    for(auto val:ticket.scope.revisions) rev.add(std::to_string(val));
+  }
   void reply(JsonObject root,bool accepted,const char *reason) {
     root["version"]=1;
     root["accepted"]=accepted; // semantic response, transport success is not effect
@@ -346,20 +388,7 @@ class Runtime final : public esphome::Component {
     root["state"]=device_?state_name(device_->state()):"DISABLED";
 #endif
     root["bus_fault_epoch"]=std::to_string(hub_->bench_fault_epoch());
-    if (accepted_request_) {
-      const auto &r=*accepted_request_;
-      auto receipt=root["last_accepted"].to<JsonObject>();
-      receipt["boot"]=std::to_string(r.ticket.boot);
-      receipt["challenge"]=std::to_string(r.ticket.challenge);
-      receipt["sequence"]=std::to_string(r.sequence);
-      receipt["deadline"]=std::to_string(r.ticket.deadline);
-      receipt["owner"]=std::to_string(r.ticket.scope.owner);
-      receipt["generation"]=std::to_string(r.ticket.scope.generation);
-      receipt["session"]=std::to_string(r.ticket.scope.session);
-      auto rev=receipt["revisions"].to<JsonArray>();
-      for(auto val:r.ticket.scope.revisions) rev.add(std::to_string(val));
-      receipt["state_is_observation_not_event_time"]=true;
-    }
+
 #else
     #ifdef EMS_M3B_FENCED_DRIVER
     root["backend"]="CANDIDATE_DRIVER_LOCKED";
@@ -375,6 +404,20 @@ class Runtime final : public esphome::Component {
     root["state"]="DISABLED";
 #endif
 #endif
+    if (accepted_request_) {
+      const auto &r=*accepted_request_;
+      auto receipt=root["last_accepted"].to<JsonObject>();
+      receipt["boot"]=std::to_string(r.ticket.boot);
+      receipt["challenge"]=std::to_string(r.ticket.challenge);
+      receipt["sequence"]=std::to_string(r.sequence);
+      receipt["deadline"]=std::to_string(r.ticket.deadline);
+      receipt["owner"]=std::to_string(r.ticket.scope.owner);
+      receipt["generation"]=std::to_string(r.ticket.scope.generation);
+      receipt["session"]=std::to_string(r.ticket.scope.session);
+      auto rev=receipt["revisions"].to<JsonArray>();
+      for(auto val:r.ticket.scope.revisions) rev.add(std::to_string(val));
+      receipt["state_is_observation_not_event_time"]=true;
+    }
   }
 #ifdef EMS_M3B_FENCED_DRIVER
   static const char *candidate_phase(ems_m3b::Phase p) {
@@ -446,6 +489,11 @@ class Runtime final : public esphome::Component {
 #endif
   #ifdef EMS_M3B_FENCED_DRIVER
   std::unique_ptr<ems_m3b::Driver> candidate_;
+#ifndef USE_HOST
+  QualifiedZeroProvider zero_authority_;
+  std::function<int64_t()> zero_wall_;
+  std::function<std::string()> zero_heartbeat_;
+#endif
   #endif
   ems_p2::Receiver p2_;
   uint64_t p2_rx_count_{},p2_accepted_count_{},p2_next_check_{};
@@ -459,7 +507,7 @@ class Runtime final : public esphome::Component {
 #ifdef USE_HOST
   Source source_{};
   std::unique_ptr<BenchRemoteDevice> device_;
-  std::optional<Request> accepted_request_;
 #endif
+  std::optional<Request> accepted_request_;
 };
 } // namespace ems_m1e

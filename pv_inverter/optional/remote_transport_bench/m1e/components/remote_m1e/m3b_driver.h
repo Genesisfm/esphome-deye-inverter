@@ -43,7 +43,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
            guard_.confirm_native(t,v.context,true);
   }
   Ticket issue() { return issue_kind(false); }
-  Ticket issue_zero() { return issue_kind(true); }
+  Ticket issue_zero(const Scope &scope) { return issue_kind(true,&scope); }
   bool submit_zero(const Envelope &intent) {
     auto v=sample(); const auto t=now();
     if (!zero_ticket_ || !intent.intent.zero_only || busy_ || pending_ ||
@@ -144,11 +144,16 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     fault();
   }
  private:
-  Ticket issue_kind(bool zero) {
+  Ticket issue_kind(bool zero,const Scope *scope=nullptr) {
     auto v=sample();
     if (!(zero?v.zero_trial_authorized:v.profile_verified) || !v.correlated || busy_ || pending_ ||
-        (zero && sequence_.phase()!=Phase::Locked)) return {};
-    auto ticket=guard_.issue(now(),v.context,v.limits);
+        (zero && (!scope || !(v.context.scope==*scope) || sequence_.phase()!=Phase::Locked))) return {};
+    const auto t=now();
+    // Only the first qualified zero admission may confirm a boot baseline.
+    // Never use prepare as automatic recovery from an uncertain/faulted trial.
+    if (zero && guard_.state()==State::BootLocked &&
+        (!v.context.fresh(t) || !guard_.confirm_native(t,v.context,true))) return {};
+    auto ticket=guard_.issue(t,v.context,v.limits);
     if (ticket.valid()) zero_ticket_=zero;
     return ticket;
   }

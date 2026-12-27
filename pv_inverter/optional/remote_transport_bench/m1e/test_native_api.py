@@ -146,6 +146,7 @@ async def scenario(fd,zero=False,expiry=None):
         for bad in (dict(scope,owner="09"),dict(scope,owner="18446744073709551616"),
                     dict(scope,revisions=["1"]),dict(scope,generation="2")):
             assert not (await call("prepare",bad))["accepted"]
+            assert not (await call("prepare_zero",bad))["accepted"]
         quiet(fd)
         prepare_name="prepare_zero" if zero else "prepare"
         submit_name="submit_zero" if zero else "submit"

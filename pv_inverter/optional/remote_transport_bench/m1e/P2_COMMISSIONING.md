@@ -149,3 +149,22 @@ EMS owner record or grant another command; those remain separate work.
 The host synthetic provider tests success, raw-only and foreign evidence.
 The real provider remains absent and no physical behaviour is asserted.
 P2b continues to use the existing single-refresh/explicit-exit path.
+
+## Native zero-only provider boundary
+
+The candidate runtime now accepts an internal C++ qualified provider only
+before setup. It obtains original typed JK/P1 source evidence itself,
+passes it to the qualified local provider and clamps the returned evidence
+freshness to that source window; no window means no authority. The receiver
+can issue a zero ticket only for the local provider scope and initial
+verified native baseline; submit must match an already-bound durable
+owner request. Client JSON cannot fill provider fields; nonzero actions
+remain rejected on ESP32. The accepted receipt is available to the existing
+owner recovery, while status never equates the receipt with physical proof.
+There is no YAML or HA action for installing the provider. The shipped
+candidate compile still has no qualified provider instance or real
+installation-specific budget, and the EMS client still admits dummy only.
+This change establishes the receiver integration boundary; it is not an
+installation or permission to write. A subsequent qualified local provider
+must actually consume the source frame and existing native/owner evidence,
+and cover the complete transfer/independent stop budget.
