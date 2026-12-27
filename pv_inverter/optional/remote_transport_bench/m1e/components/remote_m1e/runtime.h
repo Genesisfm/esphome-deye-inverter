@@ -139,21 +139,30 @@ class Runtime final : public esphome::Component {
 #endif
   }
   void observe_p2(const std::string &packet,int64_t wall) {
-    // Prefix keeps HA template output a string instead of a native dict.
-    if (wall<=0 || packet.size()>8192 || !packet.starts_with("P2:")) {
-      p2_.invalidate(); return;
-    }
+    ++p2_rx_count_; p2_packet_bytes_=packet.size(); p2_rx_wall_=wall;
+    p2_capture_=0; p2_row_count_=0; p2_bad_row_=-1;
+    // Keep diagnostics distinct from authority. Do not relax any age check.
+    p2_reason_="WALL_INVALID";
+    if(wall<=0) {p2_.invalidate();return;}
+    p2_reason_="PACKET_SIZE";
+    if(packet.size()>8192 || packet.size()<=3) {p2_.invalidate();return;}
+    p2_reason_="PREFIX";
+    if(!packet.starts_with("P2:")) {p2_.invalidate();return;}
+    p2_reason_="JSON_PARSE";
     ems_p2::Frame frame{};
     bool parsed=esphome::json::parse_json(packet.substr(3),[&](JsonObject root) {
+      p2_reason_="SCHEMA";
       if (!root["v"].is<int>() || root["v"].as<int>()!=1 ||
           !root["captured"].is<int64_t>() || !root["token"].is<const char*>()) return false;
       frame.token=root["token"].as<std::string>();
-      frame.captured=root["captured"].as<int64_t>();
-      auto rows=root["rows"].as<JsonArray>();
+      frame.captured=root["captured"].as<int64_t>(); p2_capture_=frame.captured;
+      auto rows=root["rows"].as<JsonArray>(); p2_row_count_=rows.size();
+      p2_reason_="ROW_COUNT";
       if(rows.size()!=ems_p2::roles.size()) return false;
+      p2_reason_="ROW_FORMAT";
       for(size_t i=0;i<ems_p2::roles.size();++i) {
         auto row=rows[i].as<JsonArray>(); const auto &role=ems_p2::roles[i];
-        if(row.size()!=4 || row[0].as<std::string>()!=role.name) return false;
+        if(row.size()!=4 || row[0].as<std::string>()!=role.name) {p2_bad_row_=int(i);return false;}
         auto unit=row[3].as<std::string>();
         bool units=unit==role.unit || (std::string(role.unit)=="°C" && (unit=="C" || unit=="℃"));
         auto &s=frame.rows[i];
@@ -162,9 +171,14 @@ class Runtime final : public esphome::Component {
       }
       return true;
     });
-    if(!parsed || !ems_p2::token_valid(frame.token)) {p2_.invalidate();return;}
+    if(!parsed) {p2_.invalidate();return;}
+    if(!ems_p2::token_valid(frame.token)) {p2_reason_="TOKEN";p2_.invalidate();return;}
+    if(frame.captured<=0) {p2_reason_="CAPTURE_INVALID";return;}
+    if(wall<frame.captured) {p2_reason_="CLOCK_BEHIND_CAPTURE";return;}
+    if(wall-frame.captured>=12) {p2_reason_="CAPTURE_OLD";return;}
     // Old/duplicate/cached packets cannot advance the accepted capture.
-    p2_.accept(frame,wall,esphome::millis_64());
+    if(!p2_.accept(frame,wall,esphome::millis_64())) {p2_reason_="REPLAY";return;}
+    ++p2_accepted_count_;p2_reason_="ACCEPTED";
   }
   void append_p2(JsonObject root,int64_t wall,const std::string &heartbeat) {
     auto o=root["p2_observations"].to<JsonObject>();
@@ -173,6 +187,15 @@ class Runtime final : public esphome::Component {
     o["hardware_control"]=false;
     o["authority_verified"]=false;
     o["received"]=p2_.present();
+    o["rx_count"]=p2_rx_count_;
+    o["accepted_count"]=p2_accepted_count_;
+    o["last_reason"]=p2_reason_;
+    o["last_packet_bytes"]=p2_packet_bytes_;
+    o["last_rx_wall_s"]=p2_rx_wall_;
+    o["last_capture_s"]=p2_capture_;
+    o["receiver_wall_s"]=wall;
+    o["last_row_count"]=p2_row_count_;
+    o["last_bad_row"]=p2_bad_row_;
     o["snapshot_complete_current"]=p2_.complete(wall,now,heartbeat);
     if(!p2_.present()) return;
     o["captured_epoch_s"]=p2_.frame().captured;
@@ -383,6 +406,11 @@ class Runtime final : public esphome::Component {
   std::unique_ptr<ems_m3b::Driver> candidate_;
   #endif
   ems_p2::Receiver p2_;
+  uint64_t p2_rx_count_{},p2_accepted_count_{};
+  size_t p2_packet_bytes_{},p2_row_count_{};
+  int64_t p2_rx_wall_{},p2_capture_{};
+  int p2_bad_row_{-1};
+  const char *p2_reason_{"NEVER_RECEIVED"};
   Hub *hub_{nullptr};
   Id boot_{};
   std::function<void(JsonObject)> local_evidence_;

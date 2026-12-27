@@ -22,6 +22,11 @@ substitutions:
 packages:
   actions: !include api_actions.yaml
   timing: !include ../../ems_modbus_timing_monitor.yaml
+  p2_observations: !include ../../ems_p2_observation.yaml
+
+time:
+  - platform: homeassistant
+    id: esptime
 
 external_components:
   - source:
@@ -53,3 +58,6 @@ remote_m1e:
     root["remote_mode_raw"] = uint16_t(raw[0]);
     root["watchdog_raw"] = uint16_t(raw[3]);
     root["mode_request"] = std::to_string(raw[2]);
+    const auto clock = id(esptime).now();
+    id(ems_remote_receiver).append_p2(root, clock.is_valid() ? int64_t(clock.timestamp) : 0,
+                                    std::string(32,'a'));

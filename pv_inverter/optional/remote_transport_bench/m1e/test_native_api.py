@@ -5,6 +5,10 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
+from types import SimpleNamespace
+import yaml
+from jinja2 import Environment
 import select
 import subprocess
 import sys
@@ -41,6 +45,37 @@ def quiet(fd,seconds=.15):
     assert not select.select([fd],[],[],seconds)[0], "unexpected dummy RTU frame"
 
 
+def ha_packet():
+    # Render the actual shipped HA attribute template with fixture states.
+    # HA's Jinja helpers are mimicked only for this isolated native-API test.
+    config=yaml.safe_load(Path(__file__).with_name("home_assistant_p2_observation.yaml").read_text())
+    template=config["template"][0]["sensor"][0]["attributes"]["packet"]
+    roles=re.findall(r"\('([^']+)', '([^']+)'\)",template)
+    assert len(roles)==27, roles
+    now=int(time.time())-1
+    states={}
+    for role,entity in roles:
+        if entity.startswith("binary_sensor."):
+            value,unit="on",""
+        elif role.endswith("_current") or role.startswith("p1_"):
+            value,unit="0.125","A"
+        elif "_temp_" in role:
+            value,unit="18.2","°C"
+        elif "_cell_" in role:
+            value,unit="3.335","V"
+        elif role.endswith("_age"):
+            value,unit="0.2","s"
+        else:
+            value,unit="0",""
+        states[entity]=SimpleNamespace(state=value,last_reported=now,
+                                       attributes={"unit_of_measurement":unit})
+    env=Environment()
+    env.filters["to_json"]=lambda v:json.dumps(v,ensure_ascii=False,separators=(",",":"))
+    env.globals.update(as_timestamp=lambda t,default=0:t,now=lambda:now,
+                       states=states,trigger=SimpleNamespace(to_state=SimpleNamespace(state="a"*32)))
+    return env.from_string(template).render().strip()
+
+
 async def scenario(fd,zero=False):
     for attempt in range(20):
         client=APIClient("127.0.0.1",16053,noise_psk=KEY,expected_name="m1e-api-pty")
@@ -65,6 +100,33 @@ async def scenario(fd,zero=False):
         status=await call("status")
         assert status["backend"]=="DUMMY_PTY" and status["state"]=="NATIVE",status
         assert not status["local_observations"]["remote_mode_seen"], status
+        if zero:
+            # Exercise the actual state attribute subscription and JSON decoder,
+            # not a direct C++ Receiver fixture or an actuator API.
+            subscribed=asyncio.Event()
+            def on_sub(entity,attribute):
+                if (entity,attribute)==("sensor.ems_p2_observation","packet"):
+                    subscribed.set()
+            client.subscribe_home_assistant_states(on_sub)
+            await asyncio.wait_for(subscribed.wait(),3)
+            packet=ha_packet()
+            client.send_home_assistant_state("sensor.ems_p2_observation","packet",packet)
+            for _ in range(50):
+                observed=(await call("status"))["local_observations"]["p2_observations"]
+                if observed["rx_count"]>0:
+                    break
+                await asyncio.sleep(.04)
+            assert observed["received"] and observed["last_reason"]=="ACCEPTED",observed
+            assert observed["snapshot_complete_current"],observed
+            assert len(observed["rows"])==27 and observed["rows"]["pack1_current"]["value"]==.125,observed
+            client.send_home_assistant_state("sensor.ems_p2_observation","packet","bad-packet")
+            for _ in range(30):
+                observed=(await call("status"))["local_observations"]["p2_observations"]
+                if observed["last_reason"]=="PREFIX":
+                    break
+                await asyncio.sleep(.04)
+            assert observed["last_reason"]=="PREFIX" and not observed["received"],observed
+            print("P2 HA TEMPLATE + NATIVE ATTRIBUTE RECEIVE PASS")
         boot=status["boot"]
         scope=dict(owner="9",generation="1",session="41",revisions=["1","2","3","4","5"])
         for bad in (dict(scope,owner="09"),dict(scope,owner="18446744073709551616"),
