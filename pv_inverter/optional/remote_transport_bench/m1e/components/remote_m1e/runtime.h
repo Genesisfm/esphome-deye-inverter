@@ -190,6 +190,11 @@ class Runtime final : public esphome::Component {
     p2_reason_=p2_.offer(frame,wall,esphome::millis_64());
     if(std::string_view(p2_reason_)=="ACCEPTED") ++p2_accepted_count_;
   }
+  // Same event-loop source used by future trusted provider, not a JSON
+  // round trip or an API-supplied authorization boolean.
+  std::optional<ems_p2::SourceWindow> p2_source_window(int64_t wall,const std::string &heartbeat) const {
+    return p2_.source_window(wall,esphome::millis_64(),heartbeat);
+  }
   void append_p2(JsonObject root,int64_t wall,const std::string &heartbeat) {
     auto o=root["p2_observations"].to<JsonObject>();
     const auto now=esphome::millis_64();
@@ -208,6 +213,9 @@ class Runtime final : public esphome::Component {
     o["last_row_count"]=p2_row_count_;
     o["last_bad_row"]=p2_bad_row_;
     o["snapshot_complete_current"]=p2_.complete(wall,now,heartbeat);
+    // Diagnostic-only upper bound. Never grants a driver ticket.
+    if(auto window=p2_.source_window(wall,now,heartbeat))
+      o["source_window_until_ms"]=std::to_string(window->valid_until_ms);
     if(!p2_.present()) return;
     o["captured_epoch_s"]=p2_.frame().captured;
     auto rows=o["rows"].to<JsonObject>();

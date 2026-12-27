@@ -61,5 +61,27 @@ int main() {
   assert(std::string(delayed.offer(stale,103,6000))=="WAITING_FOR_CLOCK");
   assert(std::string(delayed.poll(105,8000))=="ACCEPTED_AFTER_CLOCK_CATCHUP");
   assert(!delayed.complete(105,8000,stale.token));
+  // Same source window used by future provider; observe rather than grant.
+  Receiver window;
+  assert(window.offer(f,100,1000)==std::string("ACCEPTED"));
+  auto w=window.source_window(100,1000,f.token);
+  assert(w && w->valid_until_ms==13000 && w->age_s[0]==1 && w->frame.captured==100);
+  auto later=window.source_window(104,5000,f.token);
+  assert(later && later->valid_until_ms==w->valid_until_ms); // status does not renew
+  assert(!window.source_window(99,5000,f.token));
+  assert(!window.source_window(112,13000,f.token));
+  Frame newer=f; newer.token=std::string(32,'z'); // invalid token
+  assert(window.offer(newer,104,5000)==std::string("CAPTURE_INVALID"));
+  newer.token=std::string(32,'b');newer.captured=105;
+  for(auto &s:newer.rows) s.reported=104;
+  newer.rows[6].value=25; // effective source age 26s at capture
+  assert(window.offer(newer,104,5000)==std::string("WAITING_FOR_CLOCK"));
+  assert(!window.source_window(104,5000,f.token)); // old heartbeat also blocked
+  assert(!window.source_window(104,5000,newer.token));
+  assert(window.poll(105,6000)==std::string("ACCEPTED_AFTER_CLOCK_CATCHUP"));
+  auto short_window=window.source_window(105,6000,newer.token);
+  assert(short_window && short_window->age_s[6]==27 && short_window->valid_until_ms==9000);
+  assert(!window.source_window(108,9000,newer.token));
+  assert(!window.source_window(105,6000,f.token));
   std::cout<<"P2 observation source freshness and replay PASS\n";
 }

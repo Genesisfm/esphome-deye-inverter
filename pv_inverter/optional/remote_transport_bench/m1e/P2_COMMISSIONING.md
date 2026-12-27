@@ -106,3 +106,29 @@ operator and installer present; collect timestamps, owner, raw readbacks,
 both packs and all P1 phases. P3 remains prohibited until native return is
 demonstrated independently. No additional polling unless the test procedure
 requires explicitly bounded diagnostic reads.
+
+## Source-to-provider and zero-owner contract (field follow-up)
+
+Actual read-only operation: 46/46 consecutive packets accepted over 230 s,
+then expected WAITING_FOR_CLOCK at the next heartbeat; no new authority
+while pending. `Receiver::source_window` / `Runtime::p2_source_window`
+provide typed original frame identity, values, computed ages and a
+receiver-monotone source-freshness ceiling. No JSON/status round-trip or
+poll, no new age thresholds. A newer pending/rejected frame, stale row,
+heartbeat mismatch or regressed clock excludes new source admission.
+The ceiling cannot replace a policy, safe-stop, physical reaction or
+watchdog budget; a previously issued deadline must never be extended by
+reading a later window. Binary states are tied to the independently fresh
+frame ages, not their last change timestamp alone.
+
+The EMS zero-only owner uses the existing M5 journal and immutable native
+ticket; no second DB or regular-cycle dispatch. On a real installation
+neither a source window nor the zero owner record installs a trusted
+provider. Still required: qualified stop duration/procedure, actual
+scope/owner handoff and revision/transport correlation, typed local native
+baseline and independent zero/native physical observations. Existing M5
+recovery must not silently end an explicitly bounded P2a observation by
+sending an automatic exit: current M5 recovery is unchanged and no live P2
+caller is connected. Keep negative recovery and hard-stop ownership fences
+on uncertainty; do not extend stale authority to avoid the clock wait.
+No physical write route or upload in this change.

@@ -6,6 +6,7 @@
 #include <string>
 #include <algorithm>
 #include <optional>
+#include <limits>
 namespace ems_p2 {
 struct Role { const char *name; const char *unit; double min,max; int kind; };
 inline constexpr std::array<Role,27> roles{{
@@ -39,6 +40,13 @@ inline constexpr std::array<Role,27> roles{{
 }};
 struct Sample {double value{}; int64_t reported{}; bool valid{};};
 struct Frame {std::string token; int64_t captured{}; std::array<Sample,roles.size()> rows{};};
+// Typed source evidence, not a physical lease or a safety-policy decision.
+// Keep original capture/report identity together with ages and upper bound.
+struct SourceWindow {
+  Frame frame;
+  std::array<double,roles.size()> age_s{};
+  uint64_t valid_until_ms{};
+};
 inline bool token_valid(const std::string &s) {
   if(s.size()!=32) return false;
   for(char c:s) if(!((c>='0'&&c<='9')||(c>='a'&&c<='f'))) return false;
@@ -111,6 +119,30 @@ class Receiver {
     return present_ && heartbeat==frame_.token && wall>=wall_at_receive_ &&
            mono>=received_ && double(initial_age_)+
            std::max(double(wall-wall_at_receive_),double(mono-received_)/1000.0)<12;
+  }
+  // A new commissioning admission may not use the previous frame while a
+  // newer heartbeat packet is pending. No wall-clock allowance or new TTL.
+  // valid_until_ms is a ceiling on source freshness ONLY, not a Deye expiry,
+  // completion bound, owner authorization or permission to write.
+  std::optional<SourceWindow> source_window(int64_t wall,uint64_t mono,const std::string &heartbeat) const {
+    if(pending() || highest_offered_>frame_.captured ||
+       !snapshot_current(wall,mono,heartbeat)) return std::nullopt;
+    const auto elapsed=std::max(double(wall-wall_at_receive_),double(mono-received_)/1000.0);
+    double remaining=12-initial_age_-elapsed;
+    SourceWindow out{};
+    for(size_t i=0;i<roles.size();++i) {
+      const auto a=age(i,wall,mono);
+      if(a<0 || (roles[i].kind!=2 && a>=30)) return std::nullopt;
+      out.age_s[i]=a;
+      if(roles[i].kind!=2) remaining=std::min(remaining,30-a);
+    }
+    const auto ms=std::floor(remaining*1000);
+    if(!(ms>=1) || ms>12000) return std::nullopt;
+    const auto duration=uint64_t(ms);
+    if(mono>std::numeric_limits<uint64_t>::max()-duration) return std::nullopt;
+    out.valid_until_ms=mono+duration;
+    out.frame=frame_;
+    return out;
   }
   bool complete(int64_t wall,uint64_t mono,const std::string &heartbeat) const {
     if(!snapshot_current(wall,mono,heartbeat)) return false;
