@@ -39,3 +39,7 @@ remote_m1e:
     }
     root["remote_registers_source"] = "PARSER_ASSOCIATED_FC03";
     root["independent_local_authority_verified"] = false;
+    // Separately sourced JK/P1 observations; never hardware admission.
+    const auto time = id(esptime).now();
+    id(ems_remote_receiver).append_p2(root, time.is_valid() ? int64_t(time.timestamp) : 0,
+                                    id(ems_watchdog_last_token));

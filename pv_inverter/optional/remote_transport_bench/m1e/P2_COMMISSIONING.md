@@ -55,3 +55,54 @@ trusted local provider. Manufacturer/community data from M3a remain candidate
 evidence; exact 15K autonomous return is not confirmed. Same existing owner
 journal must be used before any future physical write. No second regulator
 or additional safety thresholds. Prior #388 M3a and P0–P4 plan take precedence.
+
+## P2 local observation bridge (27 December 2026)
+
+Previous driver CI (52086834258) passed host and ESP32 compile. Robert
+reported the installer approved the independent stop arrangement (#388).
+This does not validate candidate firmware behavior. The most recent EMS
+diagnostic export at 10:15 CET reports native TOU_DISCHARGE ownership;
+it is NOT a current test-window authorization.
+
+The existing FastSafetyMonitor heartbeat is the trigger for a single HA
+template packet, not a second poll. The 27 fields use the confirmed IDs
+in EMS battery_safety_shadow.mapped_roles()/diagnostics() and grid_safety.P1
+(BMS currents, temperatures, cell limits/readings, alarms, MOS states,
+frame age/connectivity, all three P1 currents). No remapping of existing
+sensors. The source is independent of the Deye RS485 bus, but NOT independent
+of HA/EMS/Wi-Fi. ESP stores original HA last_reported, source frame ages,
+token, capture time and monotonic receive time. A repeated token or old
+capture cannot renew the observation. The existing diagnostic limits (12 s
+packet, 30 s numerical/frame ages) only determine observation availability;
+they are NOT a safe physical watchdog or reaction budget. Binary values are
+observations alongside the corresponding fresh frame, not separate heartbeats.
+The ESP status reports all values/ages and a separate completeness flag;
+no authority, driver provider, or positive write is installed.
+
+Installation preparation (read-only):
+- After green CI, add home_assistant_p2_observation.yaml to the existing HA
+  packages (or merge its template block); confirm sensor.ems_p2_observation
+  exists and its packet attribute starts P2:. Existing heartbeat unchanged.
+- Pin ESP repository to the reviewed commit and add optional
+  ems_p2_observation.yaml alongside existing remote API package. Keep
+  compile_candidate off on the actual device; do not install patched
+  firmware or start a physical trial merely because the status is complete.
+- Call existing ems_remote_status twice on successive heartbeats. Require
+  p2_observations.received=true, snapshot_complete_current=true, actual
+  pack currents/P1/temperatures, source ages advancing correctly, and both
+  hardware_control and authority_verified=false. If missing, inspect exact
+  source role and source report timestamp; do not invent values or extend age.
+  Compare current values against HA independently. No forced outages.
+
+Single remaining commissioning integration: bind these observations and the
+existing EMS owner journal/approved local stop budget to the existing Driver
+provider, explicitly separate zero-trial authorization from positive profile
+verification, and qualify receiver correlation/physical timing on the exact
+patched build. Do not equate packet completeness with admission, a healthy
+heartbeat with fresh CAN, or native raw register zero with verified native
+authority. Record the installer-approved maximum trial duration/independent
+stop procedure before any write. P2a/P2b steps above then apply with the
+operator and installer present; collect timestamps, owner, raw readbacks,
+both packs and all P1 phases. P3 remains prohibited until native return is
+demonstrated independently. No additional polling unless the test procedure
+requires explicitly bounded diagnostic reads.

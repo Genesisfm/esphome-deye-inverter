@@ -1,0 +1,59 @@
+# Optional commissioning-only HA package. No actions, no polling or writes.
+# Existing validated EMS heartbeat triggers one observation of existing HA states.
+template:
+  - triggers:
+      - trigger: state
+        entity_id: sensor.ems_safety_heartbeat
+        to: null
+    sensor:
+      - name: EMS P2 Observation
+        unique_id: ems_p2_observation
+        default_entity_id: sensor.ems_p2_observation
+        state: "{{ trigger.to_state.state if trigger.to_state is not none else 'unavailable' }}"
+        attributes:
+          packet: >-
+            {% set ns = namespace(rows=[]) %}
+            {% set roles = [
+              ('pack1_current', 'sensor.jk_bms_accu_s_accu_1_stroom'),
+              ('pack1_temp_1', 'sensor.jk_bms_accu_s_accu_1_temperatuur_1'),
+              ('pack1_temp_2', 'sensor.jk_bms_accu_s_accu_1_temperatuur_2'),
+              ('pack1_alarm', 'sensor.jk_bms_accu_s_accu_1_alarm_bitmask'),
+              ('pack1_cell_min', 'sensor.jk_bms_accu_s_accu_1_cel_minimum'),
+              ('pack1_cell_max', 'sensor.jk_bms_accu_s_accu_1_cel_maximum'),
+              ('pack1_celblok_age', 'sensor.schuur_jk_bms_accu_s_accu_1_celblok_leeftijd'),
+              ('pack1_celblok_online', 'binary_sensor.schuur_jk_bms_accu_s_accu_1_celblok_communicatie'),
+              ('pack1_runtimeblok_age', 'sensor.schuur_jk_bms_accu_s_accu_1_runtimeblok_leeftijd'),
+              ('pack1_runtimeblok_online', 'binary_sensor.schuur_jk_bms_accu_s_accu_1_runtimeblok_communicatie'),
+              ('pack1_charge_mos', 'binary_sensor.jk_bms_accu_s_accu_1_charge_mos'),
+              ('pack1_discharge_mos', 'binary_sensor.jk_bms_accu_s_accu_1_discharge_mos'),
+              ('pack2_current', 'sensor.jk_bms_accu_s_accu_2_stroom'),
+              ('pack2_temp_1', 'sensor.jk_bms_accu_s_accu_2_temperatuur_1'),
+              ('pack2_temp_2', 'sensor.jk_bms_accu_s_accu_2_temperatuur_2'),
+              ('pack2_alarm', 'sensor.jk_bms_accu_s_accu_2_alarm_bitmask'),
+              ('pack2_cell_min', 'sensor.jk_bms_accu_s_accu_2_cel_minimum'),
+              ('pack2_cell_max', 'sensor.jk_bms_accu_s_accu_2_cel_maximum'),
+              ('pack2_celblok_age', 'sensor.schuur_jk_bms_accu_s_accu_2_celblok_leeftijd'),
+              ('pack2_celblok_online', 'binary_sensor.schuur_jk_bms_accu_s_accu_2_celblok_communicatie'),
+              ('pack2_runtimeblok_age', 'sensor.schuur_jk_bms_accu_s_accu_2_runtimeblok_leeftijd'),
+              ('pack2_runtimeblok_online', 'binary_sensor.schuur_jk_bms_accu_s_accu_2_runtimeblok_communicatie'),
+              ('pack2_charge_mos', 'binary_sensor.jk_bms_accu_s_accu_2_charge_mos'),
+              ('pack2_discharge_mos', 'binary_sensor.jk_bms_accu_s_accu_2_discharge_mos'),
+              ('p1_l1', 'sensor.phases_current_phase_l1'),
+              ('p1_l2', 'sensor.phases_current_phase_l2'),
+              ('p1_l3', 'sensor.phases_current_phase_l3')
+            ] %}
+            {% for key, eid in roles %}
+              {% set s = states[eid] %}
+              {% if s is not none %}
+                {% if eid.startswith('binary_sensor.') %}
+                  {% set val = 1 if s.state == 'on' else 0 if s.state == 'off' else none %}
+                {% else %}
+                  {% set val = s.state | float(none) %}
+                {% endif %}
+                {% set stamp = as_timestamp(s.last_reported, 0) | int if s.last_reported is defined else 0 %}
+                {% set ns.rows = ns.rows + [[key, val, stamp, s.attributes.get('unit_of_measurement') or '']] %}
+              {% else %}
+                {% set ns.rows = ns.rows + [[key, none, 0, '']] %}
+              {% endif %}
+            {% endfor %}
+            P2:{{ dict(v=1, token=trigger.to_state.state if trigger.to_state is not none else 'unavailable', captured=as_timestamp(now()) | int, rows=ns.rows) | to_json }}

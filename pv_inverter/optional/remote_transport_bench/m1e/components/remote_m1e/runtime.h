@@ -7,6 +7,7 @@
 #include "esphome/components/modbus/modbus.h"
 #include "esphome/components/json/json_util.h"
 #include "ems_remote_envelope_fixture.h"
+#include "p2_observation.h"
 #ifdef EMS_M3B_FENCED_DRIVER
 #include "m3b_driver.h"
 #endif
@@ -136,6 +137,55 @@ class Runtime final : public esphome::Component {
 #elif defined(EMS_M3B_FENCED_DRIVER)
     if (candidate_) candidate_->tick();
 #endif
+  }
+  void observe_p2(const std::string &packet,int64_t wall) {
+    // Prefix keeps HA template output a string instead of a native dict.
+    if (wall<=0 || packet.size()>8192 || !packet.starts_with("P2:")) {
+      p2_.invalidate(); return;
+    }
+    ems_p2::Frame frame{};
+    bool parsed=esphome::json::parse_json(packet.substr(3),[&](JsonObject root) {
+      if (!root["v"].is<int>() || root["v"].as<int>()!=1 ||
+          !root["captured"].is<int64_t>() || !root["token"].is<const char*>()) return false;
+      frame.token=root["token"].as<std::string>();
+      frame.captured=root["captured"].as<int64_t>();
+      auto rows=root["rows"].as<JsonArray>();
+      if(rows.size()!=ems_p2::roles.size()) return false;
+      for(size_t i=0;i<ems_p2::roles.size();++i) {
+        auto row=rows[i].as<JsonArray>(); const auto &role=ems_p2::roles[i];
+        if(row.size()!=4 || row[0].as<std::string>()!=role.name) return false;
+        auto unit=row[3].as<std::string>();
+        bool units=unit==role.unit || (std::string(role.unit)=="°C" && (unit=="C" || unit=="℃"));
+        auto &s=frame.rows[i];
+        s.valid=units && row[1].is<double>() && !row[1].is<bool>() && row[2].is<int64_t>();
+        s.value=row[1].as<double>(); s.reported=row[2].as<int64_t>();
+      }
+      return true;
+    });
+    if(!parsed || !ems_p2::token_valid(frame.token)) {p2_.invalidate();return;}
+    // Old/duplicate/cached packets cannot advance the accepted capture.
+    p2_.accept(frame,wall,esphome::millis_64());
+  }
+  void append_p2(JsonObject root,int64_t wall,const std::string &heartbeat) {
+    auto o=root["p2_observations"].to<JsonObject>();
+    const auto now=esphome::millis_64();
+    o["source"]="HA_EXISTING_HEARTBEAT_TRIGGER";
+    o["hardware_control"]=false;
+    o["authority_verified"]=false;
+    o["received"]=p2_.present();
+    o["snapshot_complete_current"]=p2_.complete(wall,now,heartbeat);
+    if(!p2_.present()) return;
+    o["captured_epoch_s"]=p2_.frame().captured;
+    auto rows=o["rows"].to<JsonObject>();
+    for(size_t i=0;i<ems_p2::roles.size();++i) {
+      const auto &role=ems_p2::roles[i]; const auto &s=p2_.frame().rows[i];
+      auto row=rows[role.name].to<JsonObject>();
+      auto age=p2_.age(i,wall,now);
+      row["reported_epoch_s"]=s.reported;
+      row["age_s"]=age;
+      if(age>=0) row["value"]=s.value;
+      row["source_valid"]=age>=0 && (role.kind==2 || age<30);
+    }
   }
   void status(JsonObject root) {
     reply(root,true,"STATUS");
@@ -332,6 +382,7 @@ class Runtime final : public esphome::Component {
   #ifdef EMS_M3B_FENCED_DRIVER
   std::unique_ptr<ems_m3b::Driver> candidate_;
   #endif
+  ems_p2::Receiver p2_;
   Hub *hub_{nullptr};
   Id boot_{};
   std::function<void(JsonObject)> local_evidence_;
