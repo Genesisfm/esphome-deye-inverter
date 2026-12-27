@@ -37,6 +37,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
       :Base(hub,slave),slave_(slave),guard_(boot,bool(provider)),provider_(std::move(provider)) {}
   Phase phase() const {return sequence_.phase();}
   bool available() const {return bool(provider_);}
+  Time passive_expiry_until() const {return zero_ticket_?expiry_until_:0;}
   bool confirm_native() {
     auto v=sample(); auto t=now();
     return sequence_.phase()==Phase::Locked && (v.profile_verified || v.zero_trial_authorized) && v.correlated &&
@@ -49,6 +50,10 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     if (!zero_ticket_ || !intent.intent.zero_only || busy_ || pending_ ||
         !v.zero_trial_authorized || !v.correlated || !same(v.bounded_request,intent.request) ||
         !intent.intent.valid(v.limits) || !fits(v,t,intent.request.ticket.deadline,0)) return false;
+    // Absolute commissioning ceiling, not a watchdog timer setting.
+    // The qualified provider must leave the independent stop margin.
+    if (v.expiry_observe_until && (v.expiry_observe_until<=t ||
+        v.expiry_observe_until-t>=300000)) return false;
     const auto soc=uint16_t(std::floor(intent.intent.target_soc*10));
     if (!soc || v.watchdog<10 || v.watchdog>18000 ||
         !guard_.accept(t,v.context,v.limits,intent)) return false;

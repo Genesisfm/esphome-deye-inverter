@@ -404,6 +404,10 @@ class Runtime final : public esphome::Component {
     root["state"]="DISABLED";
 #endif
 #endif
+#ifdef EMS_M3B_FENCED_DRIVER
+    if(candidate_ && candidate_->passive_expiry_until())
+      root["passive_expiry_until_ms"]=std::to_string(candidate_->passive_expiry_until());
+#endif
     if (accepted_request_) {
       const auto &r=*accepted_request_;
       auto receipt=root["last_accepted"].to<JsonObject>();

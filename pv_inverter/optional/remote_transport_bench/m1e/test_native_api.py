@@ -200,6 +200,8 @@ async def scenario(fd,zero=False,expiry=None):
             await asyncio.sleep(.04)
         assert status["state"]==expected and not status["physical_effect_verified"],status
         if expiry:
+            bound=status["passive_expiry_until_ms"]
+            assert 0 < int(bound)-int(status["receiver_now_ms"]) < 300000,status
             refresh=dict(boot=boot,challenge=ticket["challenge"],sequence="1")
             assert not (await call("refresh_zero",refresh))["accepted"]
             quiet(fd,.25) # raw native observation can precede physical evidence
@@ -207,6 +209,7 @@ async def scenario(fd,zero=False,expiry=None):
             terminal="EXPIRY_OBSERVED" if expiry=="verified" else "FAULT_LOCKED"
             for _ in range(260):
                 status=await call("status")
+                assert status["passive_expiry_until_ms"]==bound,status
                 if status["state"]==terminal:
                     break
                 assert status["state"]=="EXPIRY_OBSERVATION",status

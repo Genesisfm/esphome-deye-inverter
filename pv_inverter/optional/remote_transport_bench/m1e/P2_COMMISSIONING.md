@@ -168,3 +168,17 @@ This change establishes the receiver integration boundary; it is not an
 installation or permission to write. A subsequent qualified local provider
 must actually consume the source frame and existing native/owner evidence,
 and cover the complete transfer/independent stop budget.
+
+## Agreed total P2a ceiling and EMS recovery handoff
+
+Robert confirmed a maximum total trial of 300 s and installer approval of
+an independent stop procedure in #388. This is not a watchdog-register
+setting. The installer/provider must choose an earlier absolute passive
+endpoint reserving sufficient time to stop independently. The driver
+rejects a nonzero passive endpoint at/past submission or 300 s or more
+in the future, exposes its captured immutable receiver deadline for exact
+owner recovery, and never renews it. The EMS's matching process-local
+monotonic grant is lost on restart; the ordinary recovery path remains
+active on any stop, missing/mismatched observation or elapsed grant.
+No device-specific watchdog duration is chosen here. No actual provider
+or physical trial admission is implied by these two bounds.
