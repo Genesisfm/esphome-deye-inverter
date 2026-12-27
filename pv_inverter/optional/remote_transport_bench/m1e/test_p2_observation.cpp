@@ -3,6 +3,27 @@
 #include <iostream>
 using namespace ems_p2;
 int main() {
+  // A stale/manual observation cannot arm; only this batch's three callbacks
+  // plus newer matching monitor entries can finish within the bounded window.
+  NativePreflight pre;
+  std::array<uint64_t,24> words{};
+  assert(pre.begin(1000,100));
+  assert(!pre.begin(1001,101));
+  for(size_t i=0;i<3;++i) {
+    size_t off=i*9;
+    uint16_t raw=i==0?0:i==1?2:800;
+    pre.receive(i,raw);
+    words[off]=raw;words[off+1]=900;words[off+2]=99;
+  }
+  assert(!pre.ready(1100,words));
+  for(size_t i=0;i<3;++i) {words[i*9+1]=1051+i;words[i*9+2]=101+i;}
+  assert(pre.ready(1100,words));
+  words[9]=5;assert(!pre.ready(1100,words));words[9]=2;
+  assert(!pre.ready(11000,words));
+  pre.stop();assert(!pre.ready(1100,words));assert(!pre.begin(1200,110));
+  NativePreflight incomplete;assert(incomplete.begin(1000,100));
+  incomplete.receive(0,0);incomplete.receive(1,2);
+  assert(!incomplete.ready(1100,words));
   Receiver r; Frame f;
   f.token=std::string(32,'a'); f.captured=100;
   for(size_t i=0;i<roles.size();++i) {

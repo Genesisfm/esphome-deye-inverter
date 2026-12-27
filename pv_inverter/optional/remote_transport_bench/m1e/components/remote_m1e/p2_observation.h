@@ -8,6 +8,34 @@
 #include <optional>
 #include <limits>
 namespace ems_p2 {
+// A single explicit read-only preflight per boot. Each callback must belong
+// to this batch, and the passive monitor must have a new matching FC03 word.
+struct NativePreflight {
+  static constexpr uint64_t timeout_ms=10000;
+  bool begun{},active{};
+  uint64_t started{},request_floor{};
+  uint8_t mask{};
+  std::array<uint16_t,3> values{};
+  bool begin(uint64_t now,uint64_t counter) {
+    if(begun) return false;
+    begun=active=true;started=now;request_floor=counter;return true;
+  }
+  void receive(size_t i,uint16_t raw) {
+    if(!active || i>=values.size()) return;
+    values[i]=raw;mask|=uint8_t(1u<<i);
+  }
+  bool ready(uint64_t now,const std::array<uint64_t,24> &words) const {
+    if(!active || now<started || now-started>=timeout_ms || mask!=7) return false;
+    constexpr size_t offsets[]={0,9,18};
+    for(size_t i=0;i<3;++i) {
+      const size_t j=offsets[i];const uint64_t stamp=words[j+1];
+      if(!stamp || stamp-1<started || stamp-1>now ||
+         words[j+2]<=request_floor || words[j]!=values[i]) return false;
+    }
+    return true;
+  }
+  void stop(){active=false;}
+};
 struct Role { const char *name; const char *unit; double min,max; int kind; };
 inline constexpr std::array<Role,27> roles{{
   {"pack1_current","A",-400,400.0,0},

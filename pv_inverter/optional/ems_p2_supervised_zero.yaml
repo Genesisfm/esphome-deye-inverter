@@ -29,12 +29,77 @@ remote_m1e:
     n.bus=id(ems_modbus_timing_stats);
     return n;
 
+script:
+  - id: ems_p2_native_preflight
+    mode: single
+    then:
+      - if:
+          condition:
+            lambda: return id(ems_remote_receiver).p2_begin_preflight();
+          then:
+            - modbus_client.read_holding_registers:
+                modbus_id: ${ems_monitor_hub}
+                address: ${ems_monitor_slave}
+                start_address: 1100
+                count: 1
+                continuous: false
+                on_response:
+                  - lambda: id(ems_remote_receiver).p2_preflight_read(0, values[0]);
+                on_error:
+                  - lambda: id(ems_remote_receiver).p2_preflight_fail("PREFLIGHT_1100_EXCEPTION");
+                on_custom_response:
+                  - lambda: id(ems_remote_receiver).p2_preflight_fail("PREFLIGHT_1100_INVALID_RESPONSE");
+                on_not_sent:
+                  - lambda: id(ems_remote_receiver).p2_preflight_fail("PREFLIGHT_1100_NOT_SENT");
+                on_no_response: !lambda |-
+                  id(ems_remote_receiver).p2_preflight_fail("PREFLIGHT_1100_TIMEOUT");
+                  return false;
+            - modbus_client.read_holding_registers:
+                modbus_id: ${ems_monitor_hub}
+                address: ${ems_monitor_slave}
+                start_address: 1105
+                count: 1
+                continuous: false
+                on_response:
+                  - lambda: id(ems_remote_receiver).p2_preflight_read(1, values[0]);
+                on_error:
+                  - lambda: id(ems_remote_receiver).p2_preflight_fail("PREFLIGHT_1105_EXCEPTION");
+                on_custom_response:
+                  - lambda: id(ems_remote_receiver).p2_preflight_fail("PREFLIGHT_1105_INVALID_RESPONSE");
+                on_not_sent:
+                  - lambda: id(ems_remote_receiver).p2_preflight_fail("PREFLIGHT_1105_NOT_SENT");
+                on_no_response: !lambda |-
+                  id(ems_remote_receiver).p2_preflight_fail("PREFLIGHT_1105_TIMEOUT");
+                  return false;
+            - modbus_client.read_holding_registers:
+                modbus_id: ${ems_monitor_hub}
+                address: ${ems_monitor_slave}
+                start_address: 1110
+                count: 1
+                continuous: false
+                on_response:
+                  - lambda: id(ems_remote_receiver).p2_preflight_read(2, values[0]);
+                on_error:
+                  - lambda: id(ems_remote_receiver).p2_preflight_fail("PREFLIGHT_1110_EXCEPTION");
+                on_custom_response:
+                  - lambda: id(ems_remote_receiver).p2_preflight_fail("PREFLIGHT_1110_INVALID_RESPONSE");
+                on_not_sent:
+                  - lambda: id(ems_remote_receiver).p2_preflight_fail("PREFLIGHT_1110_NOT_SENT");
+                on_no_response: !lambda |-
+                  id(ems_remote_receiver).p2_preflight_fail("PREFLIGHT_1110_TIMEOUT");
+                  return false;
+            - wait_until:
+                condition:
+                  lambda: return id(ems_remote_receiver).p2_preflight_done();
+                timeout: 10s
+            - lambda: id(ems_remote_receiver).p2_finish_preflight();
+
 button:
   - platform: template
     name: "EMS P2 Arm - HMI TOU confirmed"
     entity_category: config
     on_press:
-      - lambda: id(ems_remote_receiver).p2_arm();
+      - script.execute: ems_p2_native_preflight
   - platform: template
     name: "EMS P2 Confirm Native TOU"
     entity_category: config
