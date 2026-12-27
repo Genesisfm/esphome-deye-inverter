@@ -330,10 +330,9 @@ class Runtime final : public esphome::Component {
         !candidate_->refresh_zero(candidate_request_)) return reply(root,false,"NOT_ADMITTED");
     reply(root,true,"QUEUED");
 #elif defined(EMS_M3B_FENCED_DRIVER)
-    if (!candidate_ || !candidate_->available() || !accepted_request_ ||
-        accepted_request_->ticket.challenge!=c || accepted_request_->sequence!=n ||
-        !candidate_->refresh_zero(*accepted_request_)) return reply(root,false,"NOT_ADMITTED");
-    reply(root,true,"QUEUED");
+    // Initial physical P2a exercise must expire without any refresh.
+    // The existing host-only P2b test remains available separately.
+    return reply(root,false,"PHYSICAL_REFRESH_NOT_AUTHORIZED");
 #else
     reply(root,false,"UNVERIFIED_PROTOCOL_OR_SAFETY");
 #endif

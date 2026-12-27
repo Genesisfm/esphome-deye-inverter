@@ -37,7 +37,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
       :Base(hub,slave),slave_(slave),guard_(boot,bool(provider)),provider_(std::move(provider)) {}
   Phase phase() const {return sequence_.phase();}
   bool available() const {return bool(provider_);}
-  Time passive_expiry_until() const {return zero_ticket_?expiry_until_:0;}
+  Time passive_expiry_until() const {return zero_ticket_?(expiry_until_?expiry_until_:issued_expiry_until_):0;}
   bool confirm_native() {
     auto v=sample(); auto t=now();
     return sequence_.phase()==Phase::Locked && (v.profile_verified || v.zero_trial_authorized) && v.correlated &&
@@ -55,8 +55,18 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     if (v.expiry_observe_until && (v.expiry_observe_until<=t ||
         v.expiry_observe_until-t>=300000)) return false;
     const auto soc=uint16_t(std::floor(intent.intent.target_soc*10));
-    if (!soc || v.watchdog<10 || v.watchdog>18000 ||
-        !guard_.accept(t,v.context,v.limits,intent)) return false;
+    if (!soc || v.watchdog<10 || v.watchdog>18000) return false;
+#ifndef USE_HOST
+    // First physical commissioning is strictly passive expiry (P2a).
+    // Even the latest possible entry/readback must leave the entire
+    // proposed watchdog interval inside the independent observation bound.
+    // This checks arithmetic, not the physical validity of watchdog units.
+    if (!v.expiry_observe_until || v.expiry_observe_until!=issued_expiry_until_ ||
+        v.watchdog!=issued_watchdog_ || v.expiry_observe_until<=intent.request.ticket.deadline ||
+        uint64_t(v.watchdog)*1000>=v.expiry_observe_until-intent.request.ticket.deadline)
+      return false;
+#endif
+    if (!guard_.accept(t,v.context,v.limits,intent)) return false;
     if (!sequence_.begin_zero(v.watchdog,soc)) {fault();return false;}
     expiry_until_=v.expiry_observe_until;
     pending_=intent;plan_=Plan{v.watchdog,soc,0};first_=true;return true;
@@ -154,11 +164,25 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     if (!(zero?v.zero_trial_authorized:v.profile_verified) || !v.correlated || busy_ || pending_ ||
         (zero && (!scope || !(v.context.scope==*scope) || sequence_.phase()!=Phase::Locked))) return {};
     const auto t=now();
+#ifndef USE_HOST
+    if (zero && (v.watchdog<10 || v.watchdog>18000 || !v.expiry_observe_until ||
+                 v.expiry_observe_until<=t || v.expiry_observe_until-t>=300000)) return {};
+#endif
     // Only the first qualified zero admission may confirm a boot baseline.
     // Never use prepare as automatic recovery from an uncertain/faulted trial.
     if (zero && guard_.state()==State::BootLocked &&
         (!v.context.fresh(t) || !guard_.confirm_native(t,v.context,true))) return {};
     auto ticket=guard_.issue(t,v.context,v.limits);
+#ifndef USE_HOST
+    if (ticket.valid() && zero) {
+      if (v.expiry_observe_until<=ticket.deadline ||
+          uint64_t(v.watchdog)*1000>=v.expiry_observe_until-ticket.deadline) {
+        guard_.stop(); return {};
+      }
+      issued_expiry_until_=v.expiry_observe_until;
+      issued_watchdog_=v.watchdog;
+    }
+#endif
     if (ticket.valid()) zero_ticket_=zero;
     return ticket;
   }
@@ -251,7 +275,8 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   Sequence sequence_;
   Plan plan_{};
   std::optional<Envelope> pending_;
-  Time last_raw_{}, expiry_until_{};
+  Time last_raw_{}, expiry_until_{}, issued_expiry_until_{};
+  uint16_t issued_watchdog_{};
   bool busy_{},first_{},zero_ticket_{};
 };
 } // namespace ems_m3b
