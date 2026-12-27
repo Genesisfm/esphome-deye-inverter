@@ -33,5 +33,20 @@ int main() {
   assert(!r.complete(112,13000,next.token));
   r.invalidate();assert(!r.present());
   assert(!r.accept(next,112,13000)); // invalidation does not erase replay floor
+  // Exact field observation: HA capture 1 s ahead of ESP receive UTC.
+  Receiver skew; Frame near=f;
+  assert(!skew.accept(near,98,1000)); // larger discrepancy remains rejected
+  assert(skew.accept(near,99,1000));
+  assert(skew.complete(99,1000,near.token));
+  assert(skew.age(0,99,1000)==3); // original source age + 2 s margin
+  assert(!skew.accept(near,100,2000)); // duplicate does not refresh
+  assert(skew.age(0,100,2000)==4);
+  assert(!skew.complete(99,11000,near.token)); // original 12 s cutoff
+  assert(!skew.complete(98,2000,near.token)); // clock regression
+  Frame stale=near; stale.token=std::string(32,'b');stale.captured=105;
+  for(auto &s:stale.rows) s.reported=104;
+  stale.rows[0].reported=77; // 28 + 2 s margin = 30 s
+  assert(skew.accept(stale,104,6000));
+  assert(!skew.complete(104,6000,stale.token));
   std::cout<<"P2 observation source freshness and replay PASS\n";
 }

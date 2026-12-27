@@ -54,9 +54,16 @@ class Receiver {
   // Receiver time is monotonic. UTC is used for source age, not lease authority.
   // Never make an old reported sample younger on a repeated HA message.
   bool accept(const Frame &f,int64_t wall,uint64_t mono) {
-    if (!token_valid(f.token) || f.captured<=0 || wall<f.captured ||
+    if (!token_valid(f.token) || f.captured<=0 || wall<=0 ||
+        (f.captured>wall && f.captured-wall>1) ||
         wall-f.captured>=12 || f.captured<=highest_capture_ ||
         f.token==last_token_) return false;
+    // The real HA/ESP second-granularity clocks can straddle a second
+    // boundary. For diagnostic observations only, tolerate exactly one
+    // second of lead, counting two seconds of age instead of negative age.
+    // Keep the 12/30 s cutoffs, original reports and monotonic receive time.
+    // This is NOT a qualified physical lease or authorization clock.
+    initial_age_=wall<f.captured?2:wall-f.captured;
     highest_capture_=f.captured; last_token_=f.token;
     frame_=f; received_=mono; wall_at_receive_=wall; present_=true;
     return true;
@@ -70,11 +77,11 @@ class Receiver {
        !sample_valid(roles[i],frame_.rows[i],frame_.captured)) return -1;
     const auto &s=frame_.rows[i];
     double elapsed=std::max(double(wall-wall_at_receive_),double(mono-received_)/1000.0);
-    return double(wall_at_receive_-s.reported)+elapsed+(roles[i].kind==1?s.value:0);
+    return double(frame_.captured-s.reported)+initial_age_+elapsed+(roles[i].kind==1?s.value:0);
   }
   bool snapshot_current(int64_t wall,uint64_t mono,const std::string &heartbeat) const {
     return present_ && heartbeat==frame_.token && wall>=wall_at_receive_ &&
-           mono>=received_ && double(wall_at_receive_-frame_.captured)+
+           mono>=received_ && double(initial_age_)+
            std::max(double(wall-wall_at_receive_),double(mono-received_)/1000.0)<12;
   }
   bool complete(int64_t wall,uint64_t mono,const std::string &heartbeat) const {
@@ -90,7 +97,7 @@ class Receiver {
  private:
   Frame frame_{};
   std::string last_token_;
-  int64_t highest_capture_{},wall_at_receive_{};
+  int64_t highest_capture_{},wall_at_receive_{},initial_age_{};
   uint64_t received_{};
   bool present_{};
 };

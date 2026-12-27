@@ -174,11 +174,11 @@ class Runtime final : public esphome::Component {
     if(!parsed) {p2_.invalidate();return;}
     if(!ems_p2::token_valid(frame.token)) {p2_reason_="TOKEN";p2_.invalidate();return;}
     if(frame.captured<=0) {p2_reason_="CAPTURE_INVALID";return;}
-    if(wall<frame.captured) {p2_reason_="CLOCK_BEHIND_CAPTURE";return;}
+    if(frame.captured>wall && frame.captured-wall>1) {p2_reason_="CLOCK_BEHIND_CAPTURE";return;}
     if(wall-frame.captured>=12) {p2_reason_="CAPTURE_OLD";return;}
     // Old/duplicate/cached packets cannot advance the accepted capture.
     if(!p2_.accept(frame,wall,esphome::millis_64())) {p2_reason_="REPLAY";return;}
-    ++p2_accepted_count_;p2_reason_="ACCEPTED";
+    ++p2_accepted_count_;p2_reason_=wall<frame.captured?"ACCEPTED_CLOCK_1S_CONSERVATIVE":"ACCEPTED";
   }
   void append_p2(JsonObject root,int64_t wall,const std::string &heartbeat) {
     auto o=root["p2_observations"].to<JsonObject>();
