@@ -1,0 +1,213 @@
+# Optional local diagnostic model for EMS #264. Requires ems_watchdog.yaml
+# and ems_fallback_readback.yaml. NOT a safety-rated controller.
+# No Modbus writes, no upstream safe-mode script, no authorization.
+globals:
+  - id: ems_fb_seen
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: ems_fb_ms108
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: ems_fb_ms109
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: ems_fb_ms128
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: ems_fb_ms552
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: ems_fb_relay_word
+    type: uint16_t
+    restore_value: no
+    initial_value: '0'
+  - id: ems_fb_mask
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: ems_fb_last_mask
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: ems_fb_latched_mask
+    type: uint8_t
+    restore_value: no
+    initial_value: '0'
+  - id: ems_fb_episodes
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: ems_fb_transitions
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: ems_fb_ticks
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: ems_fb_started
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: ems_fb_state
+    type: std::string
+    restore_value: no
+    initial_value: '"BOOT_LOCKED"'
+
+sensor:
+  - id: !extend ems_readback_reg108
+    on_raw_value:
+      then:
+        - lambda: |-
+            if (std::isfinite(x) && x >= 0.0f && x <= 65535.0f && std::floor(x) == x) {
+              id(ems_fb_ms108) = millis();
+              id(ems_fb_seen) |= 1U;
+            } else {
+              id(ems_fb_seen) &= ~1U;
+            }
+  - id: !extend ems_readback_reg109
+    on_raw_value:
+      then:
+        - lambda: |-
+            if (std::isfinite(x) && x >= 0.0f && x <= 65535.0f && std::floor(x) == x) {
+              id(ems_fb_ms109) = millis();
+              id(ems_fb_seen) |= 2U;
+            } else {
+              id(ems_fb_seen) &= ~2U;
+            }
+  - id: !extend ems_readback_reg128
+    on_raw_value:
+      then:
+        - lambda: |-
+            if (std::isfinite(x) && x >= 0.0f && x <= 65535.0f && std::floor(x) == x) {
+              id(ems_fb_ms128) = millis();
+              id(ems_fb_seen) |= 4U;
+            } else {
+              id(ems_fb_seen) &= ~4U;
+            }
+  - id: !extend ems_readback_reg552
+    on_raw_value:
+      then:
+        - lambda: |-
+            if (std::isfinite(x) && x >= 0.0f && x <= 65535.0f && std::floor(x) == x) {
+              id(ems_fb_ms552) = millis();
+              id(ems_fb_seen) |= 8U;
+              id(ems_fb_relay_word) = static_cast<uint16_t>(x);
+            } else {
+              id(ems_fb_seen) &= ~8U;
+            }
+  - platform: template
+    name: "EMS Local Fallback Fault mask"
+    entity_category: diagnostic
+    force_update: true
+    accuracy_decimals: 0
+    update_interval: 2s
+    lambda: |-
+      return static_cast<float>(id(ems_fb_mask));
+  - platform: template
+    name: "EMS Local Fallback Last fault mask"
+    entity_category: diagnostic
+    force_update: true
+    accuracy_decimals: 0
+    update_interval: 2s
+    lambda: |-
+      return static_cast<float>(id(ems_fb_last_mask));
+  - platform: template
+    name: "EMS Local Fallback Latched fault mask"
+    entity_category: diagnostic
+    force_update: true
+    accuracy_decimals: 0
+    update_interval: 2s
+    lambda: |-
+      return static_cast<float>(id(ems_fb_latched_mask));
+  - platform: template
+    name: "EMS Local Fallback Fault episodes"
+    entity_category: diagnostic
+    force_update: true
+    accuracy_decimals: 0
+    update_interval: 2s
+    lambda: |-
+      return static_cast<float>(id(ems_fb_episodes));
+  - platform: template
+    name: "EMS Local Fallback Transitions"
+    entity_category: diagnostic
+    force_update: true
+    accuracy_decimals: 0
+    update_interval: 2s
+    lambda: |-
+      return static_cast<float>(id(ems_fb_transitions));
+  - platform: template
+    name: "EMS Local Fallback Ticks"
+    entity_category: diagnostic
+    force_update: true
+    accuracy_decimals: 0
+    update_interval: 2s
+    lambda: |-
+      return static_cast<float>(id(ems_fb_ticks));
+
+text_sensor:
+  - platform: template
+    name: "EMS Local Fallback State"
+    entity_category: diagnostic
+    update_interval: 2s
+    lambda: |-
+      return id(ems_fb_state);
+
+binary_sensor:
+  - platform: template
+    name: "EMS Local Fallback Locked"
+    entity_category: diagnostic
+    lambda: |-
+      return true;
+
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          const uint32_t now = millis();
+          // Use unsigned subtraction and clear expired flags, so wraparound cannot
+          // resurrect an expired observation while the main loop keeps running.
+          if ((id(ems_fb_seen) & 1U) && uint32_t(now - id(ems_fb_ms108)) >= 30000U)
+            id(ems_fb_seen) &= ~1U;
+          if ((id(ems_fb_seen) & 2U) && uint32_t(now - id(ems_fb_ms109)) >= 30000U)
+            id(ems_fb_seen) &= ~2U;
+          if ((id(ems_fb_seen) & 4U) && uint32_t(now - id(ems_fb_ms128)) >= 30000U)
+            id(ems_fb_seen) &= ~4U;
+          if ((id(ems_fb_seen) & 8U) && uint32_t(now - id(ems_fb_ms552)) >= 30000U)
+            id(ems_fb_seen) &= ~8U;
+          uint8_t mask = 0;
+          const bool heartbeat = id(ems_watchdog_token_seen) &&
+              id(ems_watchdog_count) >= 2 &&
+              uint32_t(now - id(ems_watchdog_last_ms)) < 15000U;
+          const bool modbus = id(ems_watchdog_ccl_seen) && id(ems_watchdog_dcl_seen) &&
+              uint32_t(now - id(ems_watchdog_ccl_ms)) < 30000U &&
+              uint32_t(now - id(ems_watchdog_dcl_ms)) < 30000U;
+          if (!heartbeat) mask |= 1U;
+          if (!modbus) mask |= 2U;
+          if (!(id(ems_fb_seen) & 1U)) mask |= 4U;
+          if (!(id(ems_fb_seen) & 2U)) mask |= 8U;
+          if (!(id(ems_fb_seen) & 4U)) mask |= 16U;
+          if (!(id(ems_fb_seen) & 8U)) mask |= 32U;
+          // An open relay is only a relay observation, not a voltage measurement.
+          if ((id(ems_fb_seen) & 8U) && !(id(ems_fb_relay_word) & 4U)) mask |= 64U;
+          const std::string state = mask ? "FAULT_LOCKED" : "RECOVERY_LOCKED";
+          if (mask && (!id(ems_fb_started) || !id(ems_fb_mask))) id(ems_fb_episodes)++;
+          if (!id(ems_fb_started) || mask != id(ems_fb_mask)) {
+            id(ems_fb_transitions)++;
+            if (mask) id(ems_fb_last_mask) = mask;
+            ESP_LOGI("ems_local_fallback", "SHADOW %s mask=%u previous=%u episodes=%lu",
+                state.c_str(), static_cast<unsigned>(mask),
+                static_cast<unsigned>(id(ems_fb_mask)),
+                static_cast<unsigned long>(id(ems_fb_episodes)));
+          }
+          id(ems_fb_latched_mask) |= mask;
+          id(ems_fb_mask) = mask;
+          id(ems_fb_state) = state;
+          id(ems_fb_started) = true;
+          id(ems_fb_ticks)++;
+          // Intentionally no reset/arming operation, no register or hardware command.

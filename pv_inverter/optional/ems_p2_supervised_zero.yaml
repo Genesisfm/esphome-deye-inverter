@@ -1,0 +1,47 @@
+# Explicit supervised P2a only. Requires exact M1c overlay, remote API,
+# timing monitor, watchdog, readbacks and observation package. No boot arming.
+remote_m1e:
+  id: ems_remote_receiver
+  compile_candidate: true
+  p2_native_inputs: !lambda |-
+    ems_m1e::P2NativeInputs n{};
+    const uint32_t now=millis();
+    auto age=[&](bool seen,uint32_t stamp)->int64_t {
+      return seen?int64_t(uint32_t(now-stamp)):-1;
+    };
+    const auto time=id(esptime).now();
+    n.wall=time.is_valid()?int64_t(time.timestamp):0;
+    n.heartbeat=id(ems_watchdog_last_token);
+    n.heartbeat_age=age(id(ems_watchdog_token_seen) && id(ems_watchdog_count)>=2,id(ems_watchdog_last_ms));
+    n.ccl_age=age(id(ems_watchdog_ccl_seen),id(ems_watchdog_ccl_ms));
+    n.dcl_age=age(id(ems_watchdog_dcl_seen),id(ems_watchdog_dcl_ms));
+    n.age108=age(id(ems_fb_seen)&1U,id(ems_fb_ms108));
+    n.age109=age(id(ems_fb_seen)&2U,id(ems_fb_ms109));
+    n.age128=age(id(ems_fb_seen)&4U,id(ems_fb_ms128));
+    n.age552=age(id(ems_fb_seen)&8U,id(ems_fb_ms552));
+    n.relay=id(ems_fb_relay_word);
+    n.ccl=id(ems_watchdog_bms_reg212).state;
+    n.dcl=id(ems_watchdog_bms_reg213).state;
+    n.cap108=id(ems_readback_reg108).state;
+    n.cap109=id(ems_readback_reg109).state;
+    n.cap128=id(ems_readback_reg128).state;
+    n.remote=id(ems_modbus_remote_words);
+    n.bus=id(ems_modbus_timing_stats);
+    return n;
+
+button:
+  - platform: template
+    name: "EMS P2 Arm - HMI TOU confirmed"
+    entity_category: config
+    on_press:
+      - lambda: id(ems_remote_receiver).p2_arm();
+  - platform: template
+    name: "EMS P2 Confirm Native TOU"
+    entity_category: config
+    on_press:
+      - lambda: id(ems_remote_receiver).p2_confirm_native();
+  - platform: template
+    name: "EMS P2 Cancel Local"
+    entity_category: config
+    on_press:
+      - lambda: id(ems_remote_receiver).p2_cancel();

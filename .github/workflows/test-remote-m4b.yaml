@@ -1,0 +1,58 @@
+name: M4b ESP negative recovery and stock-lock compile
+on:
+  push:
+    branches: [codex/388-m4b-esp-recovery]
+concurrency:
+  group: m4b-esp-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [host, stock]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: esphome/esphome
+          ref: '2026.12.2'
+          path: .api-upstream
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Pin exact ESPHome and patch isolated host and candidate compile
+        run: |
+          python pv_inverter/optional/remote_transport_bench/m1c/patch_m1c.py .api-upstream
+          python -m pip install -e .api-upstream
+          python -m esphome version
+      - name: Verify mirrored guard headers, stage dummy transport only on host
+        run: |
+          dir=pv_inverter/optional/remote_transport_bench/m1e/components/remote_m1e
+          cmp pv_inverter/optional/ems_remote_guard_fixture.h "$dir/ems_remote_guard_fixture.h"
+          cmp pv_inverter/optional/ems_remote_envelope_fixture.h "$dir/ems_remote_envelope_fixture.h"
+          if [ "${{ matrix.build }}" = host ]; then
+            { printf '#include "esphome/core/defines.h"\n'; cat pv_inverter/optional/ems_remote_transport_bench.h; } > "$dir/ems_remote_transport_bench.h"
+          fi
+      - name: Candidate sequence regressions
+        if: matrix.build == 'host'
+        run: |
+          dir=pv_inverter/optional/remote_transport_bench/m1e
+          g++ -std=c++20 -Wall -Wextra -Werror -I"$dir/components/remote_m1e" "$dir/test_m3b_protocol.cpp" -o /tmp/test_m3b_protocol
+          /tmp/test_m3b_protocol
+      - name: Full host compile and encrypted native API + actual candidate RTU
+        if: matrix.build == 'host'
+        run: |
+          python -m esphome compile pv_inverter/optional/remote_transport_bench/m1e/host.yaml
+          python pv_inverter/optional/remote_transport_bench/m1e/test_native_api.py \
+            pv_inverter/optional/remote_transport_bench/m1e/.esphome/build-host/.pioenvs/m1e-api-pty/program
+      - name: Full locked ESP32 candidate compile, no upload
+        if: matrix.build == 'stock'
+        run: python -m esphome compile .github/fixtures/deye_remote_candidate_compile.yaml

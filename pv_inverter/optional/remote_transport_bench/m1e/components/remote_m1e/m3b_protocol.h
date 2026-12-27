@@ -1,0 +1,154 @@
+// #388 M3b: candidate map, not a confirmed Deye profile or an admission policy.
+#pragma once
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cmath>
+#include <optional>
+#include <span>
+
+namespace ems_m3b {
+struct Plan {
+  uint16_t watchdog{}, soc{}, magnitude{};
+  bool valid() const { return watchdog>=10 && watchdog<=18000 && soc>0 && soc<=1000 &&
+                             magnitude>0 && magnitude<=1200; }
+  uint16_t charge_word() const { return uint16_t(0u-magnitude); }
+};
+// All three watt bounds are *already qualified DC* values. AC requests are
+// deliberately absent. voltage_floor_v must cover the physical lease, not an
+// optimistic instantaneous voltage. e.g. 15 W per LSB for the candidate 15K.
+inline std::optional<Plan> encode(double dc_goal_w,double dc_grid_budget_w,double cap_a,
+                                 double voltage_floor_v,double soc_pct,uint16_t watchdog) {
+  for (auto v:{dc_goal_w,dc_grid_budget_w,cap_a,voltage_floor_v,soc_pct})
+    if (!std::isfinite(v) || v<=0) return {};
+  if (soc_pct>100 || !std::isfinite(cap_a*voltage_floor_v)) return {};
+  const double watts=std::min({dc_goal_w,dc_grid_budget_w,cap_a*voltage_floor_v,18000.0});
+  Plan p{watchdog,uint16_t(std::floor(soc_pct*10)),uint16_t(std::floor(watts/15))};
+  return p.valid()?std::optional<Plan>(p):std::nullopt;
+}
+enum class Phase { Locked, Entry, ZeroObservation, ZeroHold, ZeroRefresh, Charge, Renew, EffectObservation,
+                   Active, Exit, NativeObservation, ExpiryObservation, ExpiryObserved, Fault };
+struct Op {
+  uint16_t reg{}, value{};
+  bool write{}, countdown{};
+  std::array<uint8_t,8> pdu() const {
+    return {uint8_t(write?16:3),uint8_t(reg>>8),uint8_t(reg),0,1,2,
+            uint8_t(value>>8),uint8_t(value)};
+  }
+  size_t size() const { return write?8:5; }
+  bool match_request(std::span<const uint8_t> in) const {
+    const auto p=pdu(); return in.size()==size() && std::equal(in.begin(),in.end(),p.begin());
+  }
+  bool match_response(std::span<const uint8_t> in) const {
+    if (write) {
+      auto p=pdu(); return in.size()==5 && std::equal(in.begin(),in.end(),p.begin());
+    }
+    if (in.size()!=4 || in[0]!=3 || in[1]!=2) return false;
+    const auto raw=uint16_t((uint16_t(in[2])<<8)|in[3]);
+    return countdown?(raw>0 && raw<=value):raw==value;
+  }
+};
+// No arbitrary register API. Entry activates only AFTER watchdog/side/mode/
+// SOC/zero setpoint readbacks. Explicit physical observations are separate.
+class Sequence {
+ public:
+  Phase phase() const {return phase_;}
+  const Op *next() const {return index_<size_?&ops_[index_]:nullptr;}
+  bool begin(const Plan &p) {
+    if (phase_!=Phase::Locked || !p.valid()) return false;
+    return stage(p,false);
+  }
+  // P2 only: explicit zero-demand entry. The existing production encoder
+  // still rejects zero. This sequence does not grant physical admission;
+  // the qualified commissioning caller must provide independent evidence.
+  bool begin_zero(uint16_t watchdog,uint16_t soc,bool physical=false) {
+    if (phase_!=Phase::Locked || watchdog<10 || watchdog>18000 || !soc || soc>1000) return false;
+    return stage(Plan{watchdog,soc,0},true,physical);
+  }
+  bool zero_observed() {
+    if (phase_!=Phase::ZeroObservation) return false;
+    if (zero_only_) { reset(Phase::ZeroHold); return true; }
+    reset(Phase::Charge); pair(1109,plan_.charge_word()); return true;
+  }
+  // Optional single, separately observed refresh during a zero-only trial.
+  // Never generated automatically by a poll or tick.
+  bool refresh_zero_once() {
+    if (phase_!=Phase::ZeroHold || !zero_only_ || refreshed_) return false;
+    refreshed_=true; reset(Phase::ZeroRefresh);
+    add({1101,plan_.watchdog,true,false}); read(1101,plan_.watchdog,true);
+    return true;
+  }
+  // P2a: irreversible passive wait. There is no operation to send and
+  // neither refresh nor explicit exit is available in this observation phase.
+  bool observe_expiry() {
+    if ((phase_!=Phase::ZeroHold && phase_!=Phase::ZeroObservation) || !zero_only_ || refreshed_ || next()) return false;
+    reset(Phase::ExpiryObservation); return true;
+  }
+  bool expiry_native_observed() {
+    if (phase_!=Phase::ExpiryObservation || next()) return false;
+    // Terminal result, not a new native write grant.
+    reset(Phase::ExpiryObserved); return true;
+  }
+  bool effect_observed() {
+    if (phase_!=Phase::EffectObservation) return false;
+    reset(Phase::Active); return true;
+  }
+  bool renew(const Plan &p) {
+    if (zero_only_ || phase_!=Phase::Active || !p.valid() || p.watchdog!=plan_.watchdog) return false;
+    reset(Phase::Renew);
+    if (p.soc!=plan_.soc) pair(1110,p.soc);
+    if (p.magnitude!=plan_.magnitude) pair(1109,p.charge_word());
+    add({1101,p.watchdog,true,false}); read(1101,p.watchdog,true);
+    plan_=p; return true;
+  }
+  bool exit() {
+    // Caller must independently authorize the exit contract and have a clean,
+    // idle bus. Never insert an exit behind an ambiguous in-flight frame.
+    if (phase_!=Phase::Active && phase_!=Phase::ZeroObservation &&
+        phase_!=Phase::ZeroHold && phase_!=Phase::EffectObservation) return false;
+    reset(Phase::Exit); pair(1100,0); return true;
+  }
+  bool native_observed() {
+    if (phase_!=Phase::NativeObservation) return false;
+    reset(Phase::Locked); return true;
+  }
+  bool response(std::span<const uint8_t> request,std::span<const uint8_t> reply) {
+    const auto *op=next();
+    if (!op || !op->match_request(request) || !op->match_response(reply)) {
+      fault(); return false;
+    }
+    if (++index_==size_) {
+      switch (phase_) {
+        case Phase::Entry: reset(Phase::ZeroObservation); break;
+        case Phase::ZeroRefresh: reset(Phase::ZeroHold); break;
+        case Phase::Charge: case Phase::Renew: reset(Phase::EffectObservation); break;
+        case Phase::Exit: reset(Phase::NativeObservation); break;
+        default: fault(); return false;
+      }
+    }
+    return true;
+  }
+  void fault(){reset(Phase::Fault);}
+ private:
+  bool stage(const Plan &p,bool zero_only,bool physical=false) {
+    plan_=p; zero_only_=zero_only; refreshed_=false; reset(Phase::Entry);
+    pair(1101,p.watchdog); pair(1104,1);
+    // Own installation readback and community Power Control=2. P2a keeps
+    // that setting and the existing SOC word untouched, independently reads
+    // both before enabling. No assumption of verified mode-5/SOC behavior.
+    if (physical) {read(1105,2);read(1110,p.soc);}
+    else {pair(1105,5);pair(1110,p.soc);}
+    pair(1109,0); pair(1100,1); read(1101,p.watchdog,true);
+    return true;
+  }
+  void reset(Phase phase){phase_=phase;size_=index_=0;}
+  void add(Op op){ops_[size_++]=op;}
+  void read(uint16_t r,uint16_t value,bool countdown=false){add({r,value,false,countdown});}
+  void pair(uint16_t r,uint16_t v){add({r,v,true,false});read(r,v);}
+  std::array<Op,16> ops_{};
+  size_t index_{},size_{};
+  Plan plan_{};
+  bool zero_only_{}, refreshed_{};
+  Phase phase_{Phase::Locked};
+};
+} // namespace ems_m3b

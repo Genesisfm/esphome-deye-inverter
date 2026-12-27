@@ -1,0 +1,13 @@
+# Extra diagnostic input only; depends on existing Remote API and HA time.
+# No Modbus requests, no hardware writer, no new HA service calls.
+text_sensor:
+  - platform: homeassistant
+    id: ems_p2_ha_packet
+    entity_id: sensor.ems_p2_observation
+    attribute: packet
+    internal: true
+    on_value:
+      then:
+        - lambda: |-
+            const auto time = id(esptime).now();
+            id(ems_remote_receiver).observe_p2(x, time.is_valid() ? int64_t(time.timestamp) : 0);

@@ -1,0 +1,39 @@
+# CI compile only. No network, API, OTA, or live transport.
+esphome:
+  name: m1d-esp32s3-compile
+  build_path: build-monitor
+
+esp32:
+  variant: esp32s3
+  framework:
+    type: esp-idf
+
+logger:
+  level: INFO
+  baud_rate: 0
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [remote_m1b]
+
+uart:
+  id: bench_uart
+  tx_pin: GPIO17
+  rx_pin: GPIO18
+  baud_rate: 9600
+
+modbus:
+  id: bench_hub
+  uart_id: bench_uart
+  flow_control_pin: GPIO21
+
+remote_m1b:
+  hub_id: bench_hub
+
+packages:
+  timing: !include ../../ems_modbus_timing_monitor.yaml
+substitutions:
+  ems_monitor_hub: bench_hub
+  ems_monitor_slave: "126"

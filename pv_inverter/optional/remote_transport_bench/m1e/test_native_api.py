@@ -1,0 +1,299 @@
+#!/usr/bin/env python3
+"""Actual ESPHome native API over TCP, dummy RTU PTY. No HA/device access."""
+import asyncio
+import json
+import os
+from pathlib import Path
+import pty
+import re
+from types import SimpleNamespace
+import yaml
+from jinja2 import Environment
+import select
+import subprocess
+import sys
+import tempfile
+import time
+
+from aioesphomeapi import APIClient
+
+LINK=Path("/tmp/ems-m1e-rtu")
+KEY="AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
+
+
+def frame(data):
+    crc=0xFFFF
+    for byte in data:
+        crc^=byte
+        for _ in range(8):
+            crc=(crc>>1) ^ (0xA001 if crc&1 else 0)
+    return bytes(data)+crc.to_bytes(2,"little")
+
+
+def expect(fd,pdu):
+    wanted=frame(pdu)
+    out=bytearray()
+    end=time.monotonic()+3
+    while len(out)<len(wanted):
+        left=end-time.monotonic()
+        assert left>0 and select.select([fd],[],[],left)[0], out.hex()
+        out.extend(os.read(fd,len(wanted)-len(out)))
+    assert bytes(out)==wanted, (out.hex(),wanted.hex())
+
+
+def quiet(fd,seconds=.15):
+    assert not select.select([fd],[],[],seconds)[0], "unexpected dummy RTU frame"
+
+
+def ha_packet(captured=None,token='a'*32):
+    # Render the actual shipped HA attribute template with fixture states.
+    # HA's Jinja helpers are mimicked only for this isolated native-API test.
+    config=yaml.safe_load(Path(__file__).with_name("home_assistant_p2_observation.yaml").read_text())
+    template=config["template"][0]["sensor"][0]["attributes"]["packet"]
+    roles=re.findall(r"\('([^']+)', '([^']+)'\)",template)
+    assert len(roles)==27, roles
+    now=int(time.time())-1 if captured is None else captured
+    reported=min(now,int(time.time()))
+    states={}
+    for role,entity in roles:
+        if entity.startswith("binary_sensor."):
+            value,unit="on",""
+        elif role.endswith("_current") or role.startswith("p1_"):
+            value,unit="0.125","A"
+        elif "_temp_" in role:
+            value,unit="18.2","°C"
+        elif "_cell_" in role:
+            value,unit="3.335","V"
+        elif role.endswith("_age"):
+            value,unit="0.2","s"
+        else:
+            value,unit="0",""
+        states[entity]=SimpleNamespace(state=value,last_reported=reported,
+                                       attributes={"unit_of_measurement":unit})
+    env=Environment()
+    env.filters["to_json"]=lambda v:json.dumps(v,ensure_ascii=False,separators=(",",":"))
+    env.globals.update(as_timestamp=lambda t,default=0:t,now=lambda:now,
+                       states=states,trigger=SimpleNamespace(to_state=SimpleNamespace(state=token)))
+    return env.from_string(template).render().strip()
+
+
+async def scenario(fd,zero=False,expiry=None):
+    for attempt in range(20):
+        client=APIClient("127.0.0.1",16053,noise_psk=KEY,expected_name="m1e-api-pty")
+        try:
+            await asyncio.wait_for(client.connect(login=True),3)
+            break
+        except Exception:
+            await client.disconnect()
+            if attempt==19:
+                raise
+            await asyncio.sleep(.2)
+    try:
+        _,services=await client.list_entities_services()
+        names={s.name:s for s in services}
+        assert {"ems_remote_status","ems_remote_prepare","ems_remote_submit","ems_remote_revoke"} <= names.keys(), names
+        async def call(name,data=None):
+            response=await client.execute_service(names["ems_remote_"+name],data or {},return_response=True,timeout=3)
+            assert response is not None and response.success, response
+            value=json.loads(response.response_data)
+            assert value["live_authorized"] is False and value["physical_effect_verified"] is False, value
+            return value
+        status=await call("status")
+        assert status["backend"]=="DUMMY_PTY" and status["state"]=="NATIVE",status
+        assert not status["local_observations"]["remote_mode_seen"], status
+        if zero and not expiry:
+            # Exercise the actual state attribute subscription and JSON decoder,
+            # not a direct C++ Receiver fixture or an actuator API.
+            subscribed=asyncio.Event()
+            def on_sub(entity,attribute):
+                if (entity,attribute)==("sensor.ems_p2_observation","packet"):
+                    subscribed.set()
+            client.subscribe_home_assistant_states(on_sub)
+            await asyncio.wait_for(subscribed.wait(),3)
+            packet=ha_packet()
+            client.send_home_assistant_state("sensor.ems_p2_observation","packet",packet)
+            for _ in range(50):
+                observed=(await call("status"))["local_observations"]["p2_observations"]
+                if observed["rx_count"]>0:
+                    break
+                await asyncio.sleep(.04)
+            assert observed["received"] and observed["last_reason"]=="ACCEPTED",observed
+            assert observed["snapshot_complete_current"],observed
+            assert len(observed["rows"])==27 and observed["rows"]["pack1_current"]["value"]==.125,observed
+            client.send_home_assistant_state("sensor.ems_p2_observation","packet","bad-packet")
+            for _ in range(30):
+                observed=(await call("status"))["local_observations"]["p2_observations"]
+                if observed["last_reason"]=="PREFIX":
+                    break
+                await asyncio.sleep(.04)
+            assert observed["last_reason"]=="PREFIX" and not observed["received"],observed
+            # Field reproduction: capture two seconds ahead of receiver UTC.
+            future=ha_packet(captured=int(time.time())+2,token="b"*32)
+            client.send_home_assistant_state("sensor.ems_p2_observation","packet",future)
+            saw_wait=False
+            for _ in range(100):
+                observed=(await call("status"))["local_observations"]["p2_observations"]
+                saw_wait |= observed["waiting_for_clock"]
+                if observed["last_reason"]=="ACCEPTED_AFTER_CLOCK_CATCHUP":
+                    break
+                await asyncio.sleep(.04)
+            assert saw_wait and observed["last_reason"]=="ACCEPTED_AFTER_CLOCK_CATCHUP",observed
+            assert observed["received"] and observed["accepted_count"]==2,observed
+            assert observed["receiver_wall_s"]>=observed["last_capture_s"],observed
+            print("P2 HA TEMPLATE + NATIVE ATTRIBUTE RECEIVE AND CLOCK CATCHUP PASS")
+        boot=status["boot"]
+        scope=dict(owner="9",generation="1",session="41",revisions=["1","2","3","4","5"])
+        for bad in (dict(scope,owner="09"),dict(scope,owner="18446744073709551616"),
+                    dict(scope,revisions=["1"]),dict(scope,generation="2")):
+            assert not (await call("prepare",bad))["accepted"]
+            assert not (await call("prepare_zero",bad))["accepted"]
+        quiet(fd)
+        prepare_name="prepare_zero" if zero else "prepare"
+        submit_name="submit_zero" if zero else "submit"
+        ticket=await call(prepare_name,scope)
+        assert ticket["accepted"] and ticket["reason"]=="TICKET_ISSUED",ticket
+        assert ticket["boot"]==boot and ticket["state"]=="NATIVE"
+        payload=dict(scope,boot=boot,challenge=ticket["challenge"],deadline=ticket["deadline"],
+                     sequence="1",requested_grid_mw=1000000,grid_start_budget_mw=800000,
+                     requested_solar_charge_mw=300000,charge_current_ma=15000,
+                     total_charge_ceiling_ma=20000,target_soc_milli_pct=85000)
+        wrong_boot="1" if boot!="1" else "2"
+        bads=(dict(payload,boot=wrong_boot),dict(payload,deadline="0"),dict(payload,sequence="01"),
+              dict(payload,charge_current_ma=20001),dict(payload,total_charge_ceiling_ma=21000),
+              dict(payload,owner="8"),dict(payload,challenge=str(int(ticket["challenge"])+1)))
+        for bad in bads:
+            assert not (await call("submit",bad))["accepted"],bad
+        quiet(fd)
+        zero_payload={k:v for k,v in payload.items() if k not in (
+            "requested_grid_mw","grid_start_budget_mw","requested_solar_charge_mw",
+            "charge_current_ma","total_charge_ceiling_ma")}
+        if zero:
+            assert not (await call("submit",payload))["accepted"]
+            assert not (await call("submit_zero",dict(zero_payload,target_soc_milli_pct=0)))["accepted"]
+        else:
+            assert not (await call("submit_zero",zero_payload))["accepted"]
+        quiet(fd)
+        ack=await call(submit_name,zero_payload if zero else payload)
+        assert ack["accepted"] and ack["reason"]=="QUEUED",ack
+        def write(reg,value):
+            hi,lo=reg>>8,reg&255
+            expect(fd,[126,16,hi,lo,0,1,2,value>>8,value&255])
+            os.write(fd,frame([126,16,hi,lo,0,1]))
+        def read(reg,value):
+            expect(fd,[126,3,reg>>8,reg&255,0,1])
+            os.write(fd,frame([126,3,2,value>>8,value&255]))
+        def pair(reg,value):
+            write(reg,value)
+            read(reg,value)
+        for reg,value in ((1101,10),(1104,1),(1105,5),(1110,850),(1109,0),(1100,1)):
+            pair(reg,value)
+        read(1101,9)
+        # No positive charge before the separate synthetic zero observation.
+        quiet(fd,.05)
+        if not zero:
+            pair(1109,65496)
+        expected="EXPIRY_OBSERVATION" if expiry else "ZERO_HOLD" if zero else "ACTIVE"
+        for _ in range(30):
+            status=await call("status")
+            if status["state"]==expected:
+                break
+            await asyncio.sleep(.04)
+        assert status["state"]==expected and not status["physical_effect_verified"],status
+        if expiry:
+            bound=status["passive_expiry_until_ms"]
+            assert 0 < int(bound)-int(status["receiver_now_ms"]) < 300000,status
+            refresh=dict(boot=boot,challenge=ticket["challenge"],sequence="1")
+            assert not (await call("refresh_zero",refresh))["accepted"]
+            quiet(fd,.25) # raw native observation can precede physical evidence
+            assert (await call("status"))["state"]=="EXPIRY_OBSERVATION"
+            terminal="EXPIRY_OBSERVED" if expiry=="verified" else "FAULT_LOCKED"
+            if expiry=="verified":
+                # Wait for the single, expiry-only read after the dummy
+                # watchdog interval. No writes may appear on this PTY.
+                assert await asyncio.to_thread(lambda: bool(select.select([fd],[],[],12)[0]))
+                expect(fd,bytes([126,3,0x04,0x4c,0,2]))
+                os.write(fd,frame(bytes([126,3,4,0,0,0,0])))
+            for _ in range(260):
+                status=await call("status")
+                assert status["passive_expiry_until_ms"]==bound,status
+                if status["state"]==terminal:
+                    break
+                assert status["state"]=="EXPIRY_OBSERVATION",status
+                await asyncio.sleep(.05)
+            assert status["state"]==terminal and not status["physical_native_verified"],status
+            if expiry=="verified":
+                assert status["expiry_probe"]["reg1100_raw"]==0 and status["expiry_probe"]["reg1101_raw"]==0,status
+                assert not status["expiry_probe"]["physical_effect_verified"],status
+            assert not (await call("refresh_zero",refresh))["accepted"]
+            assert not (await call("prepare_zero",scope))["accepted"]
+            quiet(fd,.5) # no automatic refresh, exit or positive command
+            print("P2 AUTONOMOUS EXPIRY PASS:",expiry,terminal)
+            return
+        if zero:
+            quiet(fd,.6) # no automatic positive demand or refresh
+            refresh=dict(boot=boot,challenge=ticket["challenge"],sequence="1")
+            assert not (await call("refresh_zero",dict(refresh,sequence="2")))["accepted"]
+            assert (await call("refresh_zero",refresh))["accepted"]
+            pair(1101,10) # readback 10 is permitted by dummy countdown
+            for _ in range(30):
+                status=await call("status")
+                if status["state"]=="ZERO_HOLD":
+                    break
+                await asyncio.sleep(.04)
+            assert status["state"]=="ZERO_HOLD",status
+            assert not (await call("refresh_zero",refresh))["accepted"]
+            quiet(fd,.6)
+        obs=status["local_observations"]
+        assert obs["remote_mode_seen"] and obs["remote_mode_raw"] == 1 and obs["watchdog_raw"] == (10 if zero else 9), obs
+        mode_request=obs["mode_request"]
+        assert (await call("status"))["local_observations"]["mode_request"] == mode_request
+        receipt=status["last_accepted"]
+        for field in ("boot","challenge","sequence","deadline","owner","generation","session","revisions"):
+            assert receipt[field]==payload[field],(field,receipt,payload)
+        assert receipt["state_is_observation_not_event_time"]
+        assert not (await call(submit_name,zero_payload if zero else payload))["accepted"]
+        assert not (await call("revoke",{"boot":wrong_boot}))["accepted"]
+        revoked=await call("revoke",{"boot":boot})
+        assert revoked["accepted"] and revoked["reason"]=="REVOKED_LOCAL_ONLY" and revoked["state"]=="EXIT",revoked
+        pair(1100,0)
+        for _ in range(30):
+            status=await call("status")
+            if status["state"]=="NATIVE":
+                break
+            await asyncio.sleep(.04)
+        assert status["state"]=="NATIVE" and not status["physical_native_verified"],status
+        assert status["local_observations"]["remote_mode_raw"] == 0, status
+        assert not (await call("prepare",scope))["accepted"]
+        quiet(fd,.5)
+        print("P2 DRIVER PASS: zero only, one refresh, explicit exit" if zero else
+              "M3B NATIVE API PASS: actual dummy FC16/FC03 staged entry, synthetic effect, explicit exit, invalid/replayed requests rejected")
+    finally:
+        await client.disconnect()
+
+
+if os.path.lexists(LINK):
+    raise RuntimeError("refusing existing PTY path")
+program=Path(sys.argv[1]).resolve(strict=True)
+master,slave=pty.openpty()
+os.symlink(os.ttyname(slave),LINK)
+try:
+    with tempfile.NamedTemporaryFile() as logs:
+        expiry=next((a.split("=",1)[1] for a in sys.argv[2:] if a.startswith("--expiry=")),None)
+        env=os.environ.copy()
+        env.pop("EMS_P2_EXPIRY_CASE",None)
+        if expiry: env["EMS_P2_EXPIRY_CASE"]=expiry
+        proc=subprocess.Popen(["stdbuf","-oL","-eL",str(program)],stdout=logs,stderr=subprocess.STDOUT,env=env)
+        try:
+            asyncio.run(scenario(master,zero=bool(expiry) or '--zero' in sys.argv[2:],expiry=expiry))
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            print(Path(logs.name).read_text(errors="replace"))
+finally:
+    LINK.unlink()
+    os.close(master)
+    os.close(slave)

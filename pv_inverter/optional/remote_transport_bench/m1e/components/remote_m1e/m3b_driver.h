@@ -1,0 +1,373 @@
+// Compiled only against exact M1c-patched 2026.12.2 in candidate CI.
+// Real ModbusClientDevice; no action/config can install a trusted provider.
+#pragma once
+#include "esphome/core/defines.h"
+// ESPHome's generated umbrella header includes component headers directly.
+// Keep the entire fenced driver out of unpatched/observation-only builds.
+#ifdef EMS_M3B_FENCED_DRIVER
+#include "m3b_protocol.h"
+#include "ems_remote_envelope_fixture.h"
+#include "esphome/components/modbus/modbus.h"
+#include "esphome/core/hal.h"
+#include <functional>
+namespace ems_m3b {
+using namespace ems_remote_fixture;
+struct Evidence {
+  Context context{};
+  Limits limits{};
+  Time safe_until{}, completion_ms{}, exit_until{};
+  // Separate qualified passive P2a bound. Zero selects P2b (refresh/exit).
+  Time expiry_observe_until{}, expiry_mode_read_at{};
+  // Provider-owned DC estimates and independent phase budget, not API AC watts.
+  double dc_goal_w{}, dc_grid_budget_w{}, voltage_floor_v{};
+  uint16_t watchdog{};
+  bool profile_verified{}, correlated{}, exit_verified{}, zero_trial_authorized{};
+  // Supervised acceptance cutoff only. Cannot satisfy the positive path.
+  bool trial_transport_ready{}, observation_current{};
+  // Independent physical event tied to immutable request after raw read. None
+  // of these fields are derived from a write ACK or supplied by API clients.
+  enum class Observation { None, Zero, Charge, Native, ExpiryNative };
+  Observation observation{};
+  Request observed_request{}, bounded_request{};
+  Time observed_at{};
+};
+class Driver final : private esphome::modbus::ModbusClientDevice {
+ public:
+  using Base=esphome::modbus::ModbusClientDevice;
+  using Provider=std::function<Evidence()>;
+  Driver(esphome::modbus::ModbusClientHub *hub,uint8_t slave,Id boot,Provider provider={},
+         bool probe_expiry=false)
+      :Base(hub,slave),slave_(slave),guard_(boot,bool(provider)),provider_(std::move(provider)),
+       probe_expiry_(probe_expiry) {}
+  Phase phase() const {return sequence_.phase();}
+  bool available() const {return bool(provider_);}
+  Time passive_expiry_until() const {return zero_ticket_?(expiry_until_?expiry_until_:issued_expiry_until_):0;}
+  Time last_raw_read_at() const {return last_raw_;}
+  bool zero_effect_seen() const {return zero_effect_seen_;}
+  Time expiry_probe_read_at() const {return expiry_probe_read_at_;}
+  uint16_t expiry_probe_mode() const {return expiry_probe_mode_;}
+  uint16_t expiry_probe_watchdog() const {return expiry_probe_watchdog_;}
+  bool confirm_native() {
+    auto v=sample(); auto t=now();
+    return sequence_.phase()==Phase::Locked && (v.profile_verified || v.zero_trial_authorized) && v.correlated &&
+           guard_.confirm_native(t,v.context,true);
+  }
+  Ticket issue() { return issue_kind(false); }
+  Ticket issue_zero(const Scope &scope) { return issue_kind(true,&scope); }
+  bool submit_zero(const Envelope &intent) {
+    auto v=sample(); const auto t=now();
+    if (!zero_ticket_ || !intent.intent.zero_only || busy_ || pending_ ||
+        !v.zero_trial_authorized || !transport_ok(v,true) || !same(v.bounded_request,intent.request) ||
+        !intent.intent.valid(v.limits) || !fits(v,t,intent.request.ticket.deadline,0)) return false;
+    // Absolute commissioning ceiling, not a watchdog timer setting.
+    // The qualified provider must leave the independent stop margin.
+    if (v.expiry_observe_until && (v.expiry_observe_until<=t ||
+        v.expiry_observe_until-t>=300000)) return false;
+    const auto soc=uint16_t(std::floor(intent.intent.target_soc*10));
+    if (!soc || v.watchdog<10 || v.watchdog>18000) return false;
+#ifndef USE_HOST
+    // First physical commissioning is strictly passive expiry (P2a).
+    // Even the latest possible entry/readback must leave the entire
+    // proposed watchdog interval inside the independent observation bound.
+    // This checks arithmetic, not the physical validity of watchdog units.
+    if (!v.expiry_observe_until || v.expiry_observe_until!=issued_expiry_until_ ||
+        v.watchdog!=issued_watchdog_ || v.expiry_observe_until<=intent.request.ticket.deadline ||
+        uint64_t(v.watchdog)*1000>=v.expiry_observe_until-intent.request.ticket.deadline ||
+        v.completion_ms>=v.expiry_observe_until-intent.request.ticket.deadline-uint64_t(v.watchdog)*1000)
+      return false;
+#endif
+    if (!guard_.accept(t,v.context,v.limits,intent)) return false;
+    if (!sequence_.begin_zero(v.watchdog,soc,
+#ifdef USE_HOST
+                              false
+#else
+                              true
+#endif
+                              )) {fault();return false;}
+    expiry_until_=v.expiry_observe_until;
+    pending_=intent;plan_=Plan{v.watchdog,soc,0};first_=true;return true;
+  }
+  bool refresh_zero(const Request &r) {
+    if (!zero_ticket_ || !pending_ || !same(r,pending_->request) || busy_ ||
+        !still_valid(sample(),now(),0)) return false;
+    return sequence_.refresh_zero_once();
+  }
+  bool submit(const Envelope &intent) {
+    auto v=sample();const auto t=now();
+    if (zero_ticket_ || intent.intent.zero_only || busy_ || pending_ || !v.profile_verified || !v.correlated ||
+        !same(v.bounded_request,intent.request) || !intent.intent.valid(v.limits) || !fits(v,t,intent.request.ticket.deadline,0)) return false;
+    auto p=encode(v.dc_goal_w,v.dc_grid_budget_w,
+                  std::min(intent.intent.charge_current_a,v.limits.total_charge_a),
+                  v.voltage_floor_v,std::min(intent.intent.target_soc,v.limits.target_soc),v.watchdog);
+    if (!p || !guard_.accept(t,v.context,v.limits,intent)) return false;
+    const bool ok=sequence_.phase()==Phase::Active?sequence_.renew(*p):sequence_.begin(*p);
+    if (!ok) { fault();return false; }
+    pending_=intent;plan_=*p;first_=true;return true;
+  }
+  void tick() {
+    if (!provider_) return; // disabled path: no polling, no queue, no TX
+    auto v=sample();const auto t=now();
+    const auto phase=sequence_.phase();
+    if (phase==Phase::Locked || phase==Phase::Fault || phase==Phase::ExpiryObserved) return;
+    if (phase==Phase::ExpiryObservation) {
+      // Passive evidence may arrive after the write lease ended. Do not
+      // renew that lease or equate elapsed time / raw mode zero with TOU.
+      if (!expiry_observation_ok(v,t)) {fault();return;}
+#ifndef USE_HOST
+      // Real JK reports can arrive after the write lease ends. Only a fresh,
+      // post-entry, scoped physical measurement counts; no writes are armed.
+      if (v.observation_current && observed(v,Evidence::Observation::Zero,t))
+        zero_effect_seen_=true;
+#endif
+      // Read once, no refresh, no retry. The last entry read is an upper
+      // bound on when the candidate watchdog was staged. The actual probe
+      // only records raw words; the separate physical event remains required.
+      if (probe_expiry_ && !expiry_probe_attempted_ &&
+          t>=last_raw_ && t-last_raw_>=uint64_t(plan_.watchdog)*1000) {
+        if (!expiry_probe_fits(v,t,0)) {fault();return;}
+        expiry_probe_attempted_=expiry_probe_pending_=busy_=true;
+        if (!Base::queue_pdu(std::span<const uint8_t>(expiry_probe_pdu_))) fault();
+        return;
+      }
+      const auto raw_at=probe_expiry_?expiry_probe_read_at_:v.expiry_mode_read_at;
+      if (
+#ifndef USE_HOST
+          zero_effect_seen_ && v.observation_current &&
+#endif
+          (!probe_expiry_ || (raw_at && expiry_probe_mode_==0)) &&
+          v.observation==Evidence::Observation::ExpiryNative &&
+          same(v.observed_request,pending_->request) &&
+          raw_at>last_raw_ && raw_at<=v.observed_at &&
+          v.observed_at<=t && v.context.mode==Mode::Native &&
+          v.context.native_baseline && v.context.transport_drained) {
+        sequence_.expiry_native_observed();
+        pending_.reset();
+      }
+      return;
+    }
+    if (phase==Phase::Exit || phase==Phase::NativeObservation) {
+      if (!exit_ok(v,t)) {fault();return;}
+      if (phase==Phase::NativeObservation && v.observation==Evidence::Observation::Native &&
+          v.observed_at>last_raw_ && v.observed_at<=t && v.context.mode==Mode::Native &&
+          v.context.native_baseline && v.context.transport_drained) {
+        sequence_.native_observed(); return;
+      }
+    } else {
+      if (!(zero_ticket_?v.zero_trial_authorized:v.profile_verified) || !transport_ok(v,zero_ticket_) ||
+          !guard_.tick(t,v.context,v.limits)) {
+        // Never introduce an automatic mode-off write during the expiry
+        // observation. The commissioning observer must independently verify
+        // native return or use the qualified independent stop.
+        if (zero_ticket_) fault(); else revoke();
+        return;
+      }
+      if (pending_) {
+        if (!still_valid(v,t,0)) {if (zero_ticket_) fault(); else revoke();return;}
+        if (phase==Phase::ZeroObservation && observed(v,Evidence::Observation::Zero,t)) {
+          sequence_.zero_observed();
+          if (zero_ticket_ && expiry_until_) {
+            if (!expiry_observation_ok(v,t) || !sequence_.observe_expiry()) {fault();return;}
+            // Retire all write authority immediately for P2a. Keep only the
+            // immutable request identity for the passive result.
+            guard_.stop();
+          }
+        } else if (phase==Phase::EffectObservation && observed(v,Evidence::Observation::Charge,t)) {
+          const auto &r=pending_->request;
+          if (!guard_.event(t,v.context,v.limits,r.ticket,r.sequence,Event::RawMatch) ||
+              !guard_.event(t,v.context,v.limits,r.ticket,r.sequence,Event::EffectMatch) ||
+              !sequence_.effect_observed()) {fault();return;}
+          pending_.reset();
+        }
+      }
+    }
+    if (!busy_ && sequence_.next()) {
+      const auto &op=*sequence_.next();auto p=op.pdu();
+      busy_=true;
+      if (!Base::queue_pdu(std::span<const uint8_t>(p.data(),op.size()))) fault();
+    }
+  }
+  void revoke() {
+    if (sequence_.phase()==Phase::Exit || sequence_.phase()==Phase::NativeObservation ||
+        sequence_.phase()==Phase::ExpiryObserved) return;
+    auto v=sample();
+    guard_.stop();pending_.reset();
+    // Only clean/idle independently qualified exit, never queue it behind
+    // an unverified command. Otherwise stop refresh and rely on proven expiry.
+    if (!busy_ && exit_ok(v,now()) && sequence_.exit()) return;
+    fault();
+  }
+ private:
+  Ticket issue_kind(bool zero,const Scope *scope=nullptr) {
+    auto v=sample();
+    if (!(zero?v.zero_trial_authorized:v.profile_verified) || !transport_ok(v,zero) || busy_ || pending_ ||
+        (zero && (!scope || !(v.context.scope==*scope) || sequence_.phase()!=Phase::Locked))) return {};
+    const auto t=now();
+#ifndef USE_HOST
+    if (zero && (v.watchdog<10 || v.watchdog>18000 || !v.expiry_observe_until ||
+                 v.expiry_observe_until<=t || v.expiry_observe_until-t>=300000)) return {};
+#endif
+    // Only the first qualified zero admission may confirm a boot baseline.
+    // Never use prepare as automatic recovery from an uncertain/faulted trial.
+    if (zero && guard_.state()==State::BootLocked &&
+        (!v.context.fresh(t) || !guard_.confirm_native(t,v.context,true))) return {};
+    auto ticket=guard_.issue(t,v.context,v.limits);
+#ifndef USE_HOST
+    if (ticket.valid() && zero) {
+      if (v.expiry_observe_until<=ticket.deadline ||
+          uint64_t(v.watchdog)*1000>=v.expiry_observe_until-ticket.deadline ||
+          v.completion_ms>=v.expiry_observe_until-ticket.deadline-uint64_t(v.watchdog)*1000) {
+        guard_.stop(); return {};
+      }
+      issued_expiry_until_=v.expiry_observe_until;
+      issued_watchdog_=v.watchdog;
+    }
+#endif
+    if (ticket.valid()) zero_ticket_=zero;
+    return ticket;
+  }
+  static bool transport_ok(const Evidence &v,bool zero) {
+#ifdef USE_HOST
+    return v.correlated;
+#else
+    return zero ? v.trial_transport_ready : v.correlated;
+#endif
+  }
+  static bool same(const Request &a,const Request &b){return a.ticket==b.ticket && a.sequence==b.sequence;}
+  static Time now(){return esphome::millis_64();}
+  Evidence sample(){return provider_?provider_():Evidence{};}
+  bool fits(const Evidence &v,Time t,Time deadline,uint64_t wire_us) const {
+    const auto until=std::min({deadline,v.safe_until,v.context.policy_until,v.context.observations_until});
+    return v.completion_ms>wire_us/1000+(wire_us%1000!=0) &&
+           t<until && v.completion_ms<until-t;
+  }
+  bool still_valid(const Evidence &v,Time t,uint64_t wire_us) {
+    if (!pending_ || !(zero_ticket_?v.zero_trial_authorized:v.profile_verified) || !transport_ok(v,zero_ticket_) || !same(v.bounded_request,pending_->request) ||
+        !fits(v,t,pending_->request.ticket.deadline,wire_us) ||
+        !guard_.tick(t,v.context,v.limits)) return false;
+    if (zero_ticket_) {
+      const auto phase=sequence_.phase();
+      return pending_->intent.zero_only && pending_->intent.valid(v.limits) &&
+             v.watchdog==plan_.watchdog && plan_.magnitude==0 &&
+             uint16_t(std::floor(pending_->intent.target_soc*10))==plan_.soc &&
+             ((phase!=Phase::ZeroHold && phase!=Phase::ZeroRefresh) || v.context.mode==Mode::Remote);
+    }
+    auto p=encode(v.dc_goal_w,v.dc_grid_budget_w,
+                  std::min(pending_->intent.charge_current_a,v.limits.total_charge_a),
+                  v.voltage_floor_v,std::min(pending_->intent.target_soc,v.limits.target_soc),v.watchdog);
+    return p && p->watchdog==plan_.watchdog && p->magnitude>=plan_.magnitude && p->soc>=plan_.soc;
+  }
+  bool observed(const Evidence &v,Evidence::Observation kind,Time t) const {
+    if (!pending_ || v.context.mode!=Mode::Remote || v.observation!=kind ||
+        v.observed_at<=last_raw_ || v.observed_at>t) return false;
+    const auto &r=pending_->request;
+    return v.observed_request.ticket==r.ticket && v.observed_request.sequence==r.sequence;
+  }
+  bool expiry_observation_ok(const Evidence &v,Time t) const {
+    // Both original and current qualified bounds apply; no extension.
+    return zero_ticket_ && pending_ && (!busy_ || expiry_probe_pending_) && !sequence_.next() &&
+           expiry_until_ && t<std::min(expiry_until_,v.expiry_observe_until) &&
+           v.zero_trial_authorized && transport_ok(v,true) && v.context.checks_ok &&
+           v.context.local_ok && v.context.owner_clear &&
+           v.context.scope==pending_->request.ticket.scope &&
+           same(v.bounded_request,pending_->request) &&
+           t<v.context.observations_until;
+  }
+  // Fixed FC03 of the two already observed registers, not a generic poll.
+  static constexpr std::array<uint8_t,5> expiry_probe_pdu_{3,0x04,0x4c,0,2};
+  bool expiry_probe_matches(uint8_t addr,std::span<const uint8_t> in) const {
+    return addr==slave_ && in.size()==expiry_probe_pdu_.size() &&
+           std::equal(in.begin(),in.end(),expiry_probe_pdu_.begin());
+  }
+  bool expiry_probe_fits(const Evidence &v,Time t,uint64_t wire_us) const {
+    const auto until=std::min({expiry_until_,v.expiry_observe_until,v.context.observations_until});
+    return expiry_observation_ok(v,t) && t<until &&
+           // This is a fixed read only. A noncurrent passive frame may
+           // never count as a new independent effect or write authorization.
+           v.completion_ms>wire_us/1000+(wire_us%1000!=0) && v.completion_ms<until-t;
+  }
+  bool exit_ok(const Evidence &v,Time t) const {
+    return (zero_ticket_?v.zero_trial_authorized:v.profile_verified) && v.exit_verified && v.correlated &&
+           v.completion_ms>0 && t<v.exit_until && v.completion_ms<v.exit_until-t;
+  }
+  bool authorize_before_wire(uint8_t addr,std::span<const uint8_t> pdu,uint64_t wire_us) override {
+    auto v=sample();const auto t=now();const auto *op=sequence_.next();
+    if (expiry_probe_pending_ && sequence_.phase()==Phase::ExpiryObservation) {
+      const bool ok=busy_ && expiry_probe_matches(addr,pdu) && expiry_probe_fits(v,t,wire_us);
+      if (!ok) {guard_.stop();sequence_.fault();pending_.reset();expiry_probe_pending_=false;}
+      return ok;
+    }
+    bool ok=busy_ && addr==slave_ && op && op->match_request(pdu);
+    if (sequence_.phase()==Phase::Exit)
+      ok=ok && exit_ok(v,t) && v.completion_ms>wire_us/1000+(wire_us%1000!=0);
+    else {
+      ok=ok && still_valid(v,t,wire_us);
+      if (ok && first_) ok=guard_.before_send(t,v.context,v.limits,*pending_);
+    }
+    // Never mutate hub queue from pre-wire hook; denied frame retired by hub.
+    if (!ok) {guard_.stop();sequence_.fault();pending_.reset();}
+    return ok;
+  }
+  void on_sent(uint8_t addr,std::span<const uint8_t> request) override {
+    auto v=sample();const auto *op=sequence_.next();
+    if (expiry_probe_pending_ && sequence_.phase()==Phase::ExpiryObservation) {
+      if (!busy_ || !expiry_probe_matches(addr,request)) fault();
+      return;
+    }
+    if (!busy_ || addr!=slave_ || !op || !op->match_request(request)) {fault();return;}
+    if (first_ && sequence_.phase()!=Phase::Exit) {
+      if (!pending_ || !guard_.event(now(),v.context,v.limits,pending_->request.ticket,
+                                    pending_->request.sequence,Event::Sent)) fault();
+    }
+  }
+  void on_response(uint8_t addr,std::span<const uint8_t> request,std::span<const uint8_t> response) override {
+    auto v=sample();const auto t=now();const auto *op=sequence_.next();
+    if (expiry_probe_pending_ && sequence_.phase()==Phase::ExpiryObservation) {
+      if (!busy_ || !expiry_probe_matches(addr,request) || !expiry_observation_ok(v,t) ||
+          response.size()!=6 || response[0]!=3 || response[1]!=4) {fault();return;}
+      expiry_probe_mode_=uint16_t(response[2])<<8|response[3];
+      expiry_probe_watchdog_=uint16_t(response[4])<<8|response[5];
+      expiry_probe_read_at_=t;
+      expiry_probe_pending_=busy_=false;
+      if (expiry_probe_mode_!=0) fault();
+      return;
+    }
+    const bool exiting=sequence_.phase()==Phase::Exit;
+    if (!busy_ || addr!=slave_ || !op || (exiting?!exit_ok(v,t):!still_valid(v,t,0))) {fault();return;}
+    const bool read=!op->write;
+    if (!sequence_.response(request,response)) {fault();return;}
+    if (first_ && !exiting) {
+      if (read || !pending_ || !guard_.event(t,v.context,v.limits,pending_->request.ticket,
+                                           pending_->request.sequence,Event::Ack)) {fault();return;}
+      first_=false; // first ACK only, not sequence/raw/effect completion
+    }
+    if (read) last_raw_=t;
+    busy_=false;
+#ifndef USE_HOST
+    if (zero_ticket_ && expiry_until_ && sequence_.phase()==Phase::ZeroObservation) {
+      // Raw entry is finished: retire all write authority now, not after a
+      // separate JK packet. The passive phase still demands actual zero.
+      if (!sequence_.observe_expiry()) {fault();return;}
+      guard_.stop();
+    }
+#endif
+  }
+  void on_not_sent(uint8_t,std::span<const uint8_t>) override {fault();}
+  bool on_no_response(uint8_t,std::span<const uint8_t>) override {fault();return false;}
+  void on_error(uint8_t,std::span<const uint8_t>,esphome::modbus::ExceptionCode) override {fault();}
+  void fault(){guard_.stop();sequence_.fault();pending_.reset();busy_=expiry_probe_pending_=false;Base::clear_tx_queue_for_device();}
+  uint8_t slave_;
+  EnvelopeFixture guard_;
+  Provider provider_;
+  Sequence sequence_;
+  Plan plan_{};
+  std::optional<Envelope> pending_;
+  Time last_raw_{}, expiry_until_{}, issued_expiry_until_{};
+  uint16_t issued_watchdog_{};
+  bool busy_{},first_{},zero_ticket_{},zero_effect_seen_{};
+  bool probe_expiry_{},expiry_probe_attempted_{},expiry_probe_pending_{};
+  Time expiry_probe_read_at_{};
+  uint16_t expiry_probe_mode_{},expiry_probe_watchdog_{};
+};
+} // namespace ems_m3b
+
+#endif // EMS_M3B_FENCED_DRIVER

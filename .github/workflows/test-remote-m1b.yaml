@@ -1,0 +1,62 @@
+name: M1b isolated ESPHome compile and PTY
+
+on:
+  push:
+    branches:
+      - codex/388-m1b-esp32-pty
+
+permissions:
+  contents: read
+
+jobs:
+  compile-and-pty:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: esphome/esphome
+          ref: '2026.12.2'
+          path: .m1-upstream
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Pin and patch actual source
+        run: |
+          python pv_inverter/optional/remote_transport_bench/patch_esphome_2026_12_2.py .m1-upstream
+          python -m pip install -e .m1-upstream
+          python -m esphome version
+      - name: Stage shared bench headers (isolated CI component)
+        run: |
+          dir=pv_inverter/optional/remote_transport_bench/m1b/components/remote_m1b
+          cp pv_inverter/optional/ems_remote_guard_fixture.h "$dir/"
+          cp pv_inverter/optional/ems_remote_envelope_fixture.h "$dir/"
+          { printf '#include "esphome/core/defines.h"\n'; cat pv_inverter/optional/ems_remote_transport_bench.h; } > "$dir/ems_remote_transport_bench.h"
+      - name: Full ESPHome host build
+        run: python -m esphome compile pv_inverter/optional/remote_transport_bench/m1b/host.yaml
+      - name: Actual host RTU parser / pseudo-terminal
+        run: |
+          python pv_inverter/optional/remote_transport_bench/m1b/test_pty.py \
+            pv_inverter/optional/remote_transport_bench/m1b/.esphome/build-host/.pioenvs/m1b-pty/program
+      - name: Check whether verified ESP32-S3 inputs are unchanged
+        id: esp_scope
+        if: always()
+        run: |
+          # Run 52007656204 compiled the exact ESP32-S3 source below.
+          # Reuse only for the two host-harness correction files on this draft branch.
+          base=08ef7a9dcc4157178e4eebc04c139965694d31c0
+          if git merge-base --is-ancestor "$base" HEAD && \
+             git diff --quiet "$base" HEAD -- . \
+               ':!.github/workflows/test-remote-m1b.yaml' \
+               ':!pv_inverter/optional/remote_transport_bench/m1b/test_pty.py'; then
+            echo "reuse=true" >> "$GITHUB_OUTPUT"
+            echo "ESP32-S3 C++/YAML/patch inputs unchanged from successful run 52007656204"
+          fi
+      - name: Full ESP32-S3 compile (no upload)
+        if: always() && steps.esp_scope.outputs.reuse != 'true'
+        run: python -m esphome compile pv_inverter/optional/remote_transport_bench/m1b/esp32s3.yaml
