@@ -19,6 +19,7 @@
 #ifdef USE_HOST
 #include "ems_remote_transport_bench.h"
 #include <random>
+#include <cstdlib>
 #else
 #include <esp_random.h>
 #endif
@@ -390,6 +391,8 @@ class Runtime final : public esphome::Component {
       case P::Active:return "ACTIVE";
       case P::Exit:return "EXIT";
       case P::NativeObservation:return "NATIVE_OBSERVATION";
+      case P::ExpiryObservation:return "EXPIRY_OBSERVATION";
+      case P::ExpiryObserved:return "EXPIRY_OBSERVED";
       case P::Fault:return "FAULT_LOCKED";
     }
     return "UNKNOWN";
@@ -407,6 +410,12 @@ class Runtime final : public esphome::Component {
     e.dc_goal_w=e.dc_grid_budget_w=600;e.voltage_floor_v=50;e.watchdog=10;
     e.profile_verified=e.exit_verified=e.zero_trial_authorized=true;e.correlated=v.correlation_proven;
     e.bounded_request=candidate_request_;
+    // Test-only provider for autonomous expiry. No physical source mapping.
+    const char *expiry_case=std::getenv("EMS_P2_EXPIRY_CASE");
+    if(expiry_case && candidate_request_.sequence) {
+      if(!candidate_expiry_until_) candidate_expiry_until_=t+10000;
+      e.expiry_observe_until=candidate_expiry_until_;
+    }
     e.context.mode=(p==P::Locked||p==P::Entry||p==P::NativeObservation)?Mode::Native:Mode::Remote;
     // Explicit synthetic event, delayed after raw observation. Never built into ESP32.
     if(t>candidate_phase_at_+150){
@@ -415,11 +424,25 @@ class Runtime final : public esphome::Component {
       if(p==P::NativeObservation)e.observation=O::Native;
       e.observed_at=t;e.observed_request=candidate_request_;
     }
+    if(expiry_case && p==P::ExpiryObservation) {
+      // Exercise passive observation after loss of write authority.
+      e.safe_until=t; e.context.policy_until=t;
+      if(t>candidate_phase_at_+150) {
+        e.context.mode=Mode::Native;
+        e.expiry_mode_read_at=candidate_phase_at_+150;
+      }
+      if(t>candidate_phase_at_+1500 && std::string_view(expiry_case)!="raw_only") {
+        e.observation=O::ExpiryNative;
+        e.observed_at=candidate_phase_at_+1500;
+        e.observed_request=candidate_request_;
+        if(std::string_view(expiry_case)=="foreign") ++e.observed_request.sequence;
+      }
+    }
     return e;
   }
   Request candidate_request_{};
   ems_m3b::Phase candidate_last_phase_{ems_m3b::Phase::Locked};
-  Time candidate_phase_at_{};
+  Time candidate_phase_at_{}, candidate_expiry_until_{};
 #endif
   #ifdef EMS_M3B_FENCED_DRIVER
   std::unique_ptr<ems_m3b::Driver> candidate_;

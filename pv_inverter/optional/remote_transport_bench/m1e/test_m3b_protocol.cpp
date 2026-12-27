@@ -62,7 +62,11 @@ int main() {
   assert(z.exit());pair(z,1100,0);
   assert(z.phase()==Phase::NativeObservation && !z.next() && z.native_observed());
   Sequence expiry;zero_entry(expiry);
-  assert(expiry.expiry_native_observed() && expiry.phase()==Phase::Locked && !expiry.next());
+  assert(!expiry.expiry_native_observed());
+  assert(expiry.observe_expiry() && expiry.phase()==Phase::ExpiryObservation && !expiry.next());
+  assert(!expiry.refresh_zero_once() && !expiry.exit());
+  assert(expiry.expiry_native_observed() && expiry.phase()==Phase::ExpiryObserved && !expiry.next());
+  assert(!expiry.begin_zero(10,800) && !expiry.begin(*p) && !expiry.exit());
   Sequence unknown;zero_entry(unknown);unknown.fault();
   assert(!unknown.expiry_native_observed() && !unknown.refresh_zero_once() && !unknown.next());
   std::puts("P2 ZERO-ONLY SEQUENCE PASS: no nonzero command; one refresh at most; explicit exit or independently observed expiry required");

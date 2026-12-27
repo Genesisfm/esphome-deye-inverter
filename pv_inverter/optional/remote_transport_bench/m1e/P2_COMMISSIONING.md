@@ -132,3 +132,20 @@ sending an automatic exit: current M5 recovery is unchanged and no live P2
 caller is connected. Keep negative recovery and hard-stop ownership fences
 on uncertainty; do not extend stale authority to avoid the clock wait.
 No physical write route or upload in this change.
+
+## Autonomous expiry result
+
+A qualified P2a provider must supply a separate bounded passive observation
+window at zero submission. After verified zero effect, the driver retires
+its write authority and enters EXPIRY_OBSERVATION. No refresh, automatic
+mode-off or positive command can follow. A fresh request-correlated raw
+native-mode observation and independently qualified autonomous physical TOU
+return, both after the last entry read, are required within the original
+and current passive bounds. A raw zero, elapsed watchdog time or unrelated
+physical event cannot complete the trial. A missing result or invalid safety
+evidence ends in FAULT_LOCKED. A proven result ends in EXPIRY_OBSERVED (normal
+commissioning completion). This terminal state does not clear the durable
+EMS owner record or grant another command; those remain separate work.
+The host synthetic provider tests success, raw-only and foreign evidence.
+The real provider remains absent and no physical behaviour is asserted.
+P2b continues to use the existing single-refresh/explicit-exit path.

@@ -59,6 +59,10 @@ jobs:
             pv_inverter/optional/remote_transport_bench/m1e/.esphome/build-host/.pioenvs/m1e-api-pty/program
           python pv_inverter/optional/remote_transport_bench/m1e/test_native_api.py \
             pv_inverter/optional/remote_transport_bench/m1e/.esphome/build-host/.pioenvs/m1e-api-pty/program --zero
+          for scenario in verified raw_only foreign; do
+            python pv_inverter/optional/remote_transport_bench/m1e/test_native_api.py \
+              pv_inverter/optional/remote_transport_bench/m1e/.esphome/build-host/.pioenvs/m1e-api-pty/program --expiry="$scenario"
+          done
       - name: Full locked patched ESP32 candidate compile, no upload
         if: matrix.build == 'candidate'
         run: python -m esphome compile .github/fixtures/deye_remote_candidate_compile.yaml

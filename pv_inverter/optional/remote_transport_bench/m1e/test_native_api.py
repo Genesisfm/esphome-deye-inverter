@@ -77,7 +77,7 @@ def ha_packet(captured=None,token='a'*32):
     return env.from_string(template).render().strip()
 
 
-async def scenario(fd,zero=False):
+async def scenario(fd,zero=False,expiry=None):
     for attempt in range(20):
         client=APIClient("127.0.0.1",16053,noise_psk=KEY,expected_name="m1e-api-pty")
         try:
@@ -101,7 +101,7 @@ async def scenario(fd,zero=False):
         status=await call("status")
         assert status["backend"]=="DUMMY_PTY" and status["state"]=="NATIVE",status
         assert not status["local_observations"]["remote_mode_seen"], status
-        if zero:
+        if zero and not expiry:
             # Exercise the actual state attribute subscription and JSON decoder,
             # not a direct C++ Receiver fixture or an actuator API.
             subscribed=asyncio.Event()
@@ -191,13 +191,31 @@ async def scenario(fd,zero=False):
         quiet(fd,.05)
         if not zero:
             pair(1109,65496)
-        expected="ZERO_HOLD" if zero else "ACTIVE"
+        expected="EXPIRY_OBSERVATION" if expiry else "ZERO_HOLD" if zero else "ACTIVE"
         for _ in range(30):
             status=await call("status")
             if status["state"]==expected:
                 break
             await asyncio.sleep(.04)
         assert status["state"]==expected and not status["physical_effect_verified"],status
+        if expiry:
+            refresh=dict(boot=boot,challenge=ticket["challenge"],sequence="1")
+            assert not (await call("refresh_zero",refresh))["accepted"]
+            quiet(fd,.25) # raw native observation can precede physical evidence
+            assert (await call("status"))["state"]=="EXPIRY_OBSERVATION"
+            terminal="EXPIRY_OBSERVED" if expiry=="verified" else "FAULT_LOCKED"
+            for _ in range(260):
+                status=await call("status")
+                if status["state"]==terminal:
+                    break
+                assert status["state"]=="EXPIRY_OBSERVATION",status
+                await asyncio.sleep(.05)
+            assert status["state"]==terminal and not status["physical_native_verified"],status
+            assert not (await call("refresh_zero",refresh))["accepted"]
+            assert not (await call("prepare_zero",scope))["accepted"]
+            quiet(fd,.5) # no automatic refresh, exit or positive command
+            print("P2 AUTONOMOUS EXPIRY PASS:",expiry,terminal)
+            return
         if zero:
             quiet(fd,.6) # no automatic positive demand or refresh
             refresh=dict(boot=boot,challenge=ticket["challenge"],sequence="1")
@@ -247,9 +265,13 @@ master,slave=pty.openpty()
 os.symlink(os.ttyname(slave),LINK)
 try:
     with tempfile.NamedTemporaryFile() as logs:
-        proc=subprocess.Popen(["stdbuf","-oL","-eL",str(program)],stdout=logs,stderr=subprocess.STDOUT)
+        expiry=next((a.split("=",1)[1] for a in sys.argv[2:] if a.startswith("--expiry=")),None)
+        env=os.environ.copy()
+        env.pop("EMS_P2_EXPIRY_CASE",None)
+        if expiry: env["EMS_P2_EXPIRY_CASE"]=expiry
+        proc=subprocess.Popen(["stdbuf","-oL","-eL",str(program)],stdout=logs,stderr=subprocess.STDOUT,env=env)
         try:
-            asyncio.run(scenario(master,zero='--zero' in sys.argv[2:]))
+            asyncio.run(scenario(master,zero=bool(expiry) or '--zero' in sys.argv[2:],expiry=expiry))
         finally:
             proc.terminate()
             try:

@@ -16,13 +16,15 @@ struct Evidence {
   Context context{};
   Limits limits{};
   Time safe_until{}, completion_ms{}, exit_until{};
+  // Separate qualified passive P2a bound. Zero selects P2b (refresh/exit).
+  Time expiry_observe_until{}, expiry_mode_read_at{};
   // Provider-owned DC estimates and independent phase budget, not API AC watts.
   double dc_goal_w{}, dc_grid_budget_w{}, voltage_floor_v{};
   uint16_t watchdog{};
   bool profile_verified{}, correlated{}, exit_verified{}, zero_trial_authorized{};
   // Independent physical event tied to immutable request after raw read. None
   // of these fields are derived from a write ACK or supplied by API clients.
-  enum class Observation { None, Zero, Charge, Native };
+  enum class Observation { None, Zero, Charge, Native, ExpiryNative };
   Observation observation{};
   Request observed_request{}, bounded_request{};
   Time observed_at{};
@@ -51,6 +53,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     if (!soc || v.watchdog<10 || v.watchdog>18000 ||
         !guard_.accept(t,v.context,v.limits,intent)) return false;
     if (!sequence_.begin_zero(v.watchdog,soc)) {fault();return false;}
+    expiry_until_=v.expiry_observe_until;
     pending_=intent;plan_=Plan{v.watchdog,soc,0};first_=true;return true;
   }
   bool refresh_zero(const Request &r) {
@@ -74,7 +77,21 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     if (!provider_) return; // disabled path: no polling, no queue, no TX
     auto v=sample();const auto t=now();
     const auto phase=sequence_.phase();
-    if (phase==Phase::Locked || phase==Phase::Fault) return;
+    if (phase==Phase::Locked || phase==Phase::Fault || phase==Phase::ExpiryObserved) return;
+    if (phase==Phase::ExpiryObservation) {
+      // Passive evidence may arrive after the write lease ended. Do not
+      // renew that lease or equate elapsed time / raw mode zero with TOU.
+      if (!expiry_observation_ok(v,t)) {fault();return;}
+      if (v.observation==Evidence::Observation::ExpiryNative &&
+          same(v.observed_request,pending_->request) &&
+          v.expiry_mode_read_at>last_raw_ && v.expiry_mode_read_at<=v.observed_at &&
+          v.observed_at<=t && v.context.mode==Mode::Native &&
+          v.context.native_baseline && v.context.transport_drained) {
+        sequence_.expiry_native_observed();
+        pending_.reset();
+      }
+      return;
+    }
     if (phase==Phase::Exit || phase==Phase::NativeObservation) {
       if (!exit_ok(v,t)) {fault();return;}
       if (phase==Phase::NativeObservation && v.observation==Evidence::Observation::Native &&
@@ -95,6 +112,12 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
         if (!still_valid(v,t,0)) {if (zero_ticket_) fault(); else revoke();return;}
         if (phase==Phase::ZeroObservation && observed(v,Evidence::Observation::Zero,t)) {
           sequence_.zero_observed();
+          if (zero_ticket_ && expiry_until_) {
+            if (!expiry_observation_ok(v,t) || !sequence_.observe_expiry()) {fault();return;}
+            // Retire all write authority immediately for P2a. Keep only the
+            // immutable request identity for the passive result.
+            guard_.stop();
+          }
         } else if (phase==Phase::EffectObservation && observed(v,Evidence::Observation::Charge,t)) {
           const auto &r=pending_->request;
           if (!guard_.event(t,v.context,v.limits,r.ticket,r.sequence,Event::RawMatch) ||
@@ -111,7 +134,8 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     }
   }
   void revoke() {
-    if (sequence_.phase()==Phase::Exit || sequence_.phase()==Phase::NativeObservation) return;
+    if (sequence_.phase()==Phase::Exit || sequence_.phase()==Phase::NativeObservation ||
+        sequence_.phase()==Phase::ExpiryObserved) return;
     auto v=sample();
     guard_.stop();pending_.reset();
     // Only clean/idle independently qualified exit, never queue it behind
@@ -157,6 +181,16 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
         v.observed_at<=last_raw_ || v.observed_at>t) return false;
     const auto &r=pending_->request;
     return v.observed_request.ticket==r.ticket && v.observed_request.sequence==r.sequence;
+  }
+  bool expiry_observation_ok(const Evidence &v,Time t) const {
+    // Both original and current qualified bounds apply; no extension.
+    return zero_ticket_ && pending_ && !busy_ && !sequence_.next() &&
+           expiry_until_ && t<std::min(expiry_until_,v.expiry_observe_until) &&
+           v.zero_trial_authorized && v.correlated && v.context.checks_ok &&
+           v.context.local_ok && v.context.owner_clear &&
+           v.context.scope==pending_->request.ticket.scope &&
+           same(v.bounded_request,pending_->request) &&
+           t<v.context.observations_until;
   }
   bool exit_ok(const Evidence &v,Time t) const {
     return (zero_ticket_?v.zero_trial_authorized:v.profile_verified) && v.exit_verified && v.correlated &&
@@ -207,7 +241,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   Sequence sequence_;
   Plan plan_{};
   std::optional<Envelope> pending_;
-  Time last_raw_{};
+  Time last_raw_{}, expiry_until_{};
   bool busy_{},first_{},zero_ticket_{};
 };
 } // namespace ems_m3b

@@ -27,7 +27,7 @@ inline std::optional<Plan> encode(double dc_goal_w,double dc_grid_budget_w,doubl
   return p.valid()?std::optional<Plan>(p):std::nullopt;
 }
 enum class Phase { Locked, Entry, ZeroObservation, ZeroHold, ZeroRefresh, Charge, Renew, EffectObservation,
-                   Active, Exit, NativeObservation, Fault };
+                   Active, Exit, NativeObservation, ExpiryObservation, ExpiryObserved, Fault };
 struct Op {
   uint16_t reg{}, value{};
   bool write{}, countdown{};
@@ -78,11 +78,16 @@ class Sequence {
     add({1101,plan_.watchdog,true,false}); read(1101,plan_.watchdog,true);
     return true;
   }
-  // State transition only: caller must have independently verified actual
-  // native return after expiry; elapsed time/raw zero alone is insufficient.
+  // P2a: irreversible passive wait. There is no operation to send and
+  // neither refresh nor explicit exit is available in this observation phase.
+  bool observe_expiry() {
+    if (phase_!=Phase::ZeroHold || !zero_only_ || refreshed_ || next()) return false;
+    reset(Phase::ExpiryObservation); return true;
+  }
   bool expiry_native_observed() {
-    if (phase_!=Phase::ZeroHold || !zero_only_ || next()) return false;
-    reset(Phase::Locked); return true;
+    if (phase_!=Phase::ExpiryObservation || next()) return false;
+    // Terminal result, not a new native write grant.
+    reset(Phase::ExpiryObserved); return true;
   }
   bool effect_observed() {
     if (phase_!=Phase::EffectObservation) return false;
