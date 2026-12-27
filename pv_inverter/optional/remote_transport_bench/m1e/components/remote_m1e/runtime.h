@@ -122,7 +122,8 @@ class Runtime final : public esphome::Component {
     // supervised test area. This is an attestation, not automatic HMI proof.
     if (!w) {p2_arm_reason_="WAIT_FOR_CURRENT_JK_P1_FRAME";return;}
     if (!native_ok(n) || !pack_ok(*w,true)) {p2_arm_reason_="NATIVE_BMS_P1_OR_CAP_NOT_READY";return;}
-    if (!near_zero(*w)) {p2_arm_reason_="PACKS_NOT_AT_ZERO_BASELINE";return;}
+    if (!ems_p2::baseline_in_bounds(*w)) {p2_arm_reason_="P2_BASELINE_CURRENT_OR_P1_OUT_OF_BOUNDS";return;}
+    if (!p2_.stable_baseline(*w)) {p2_arm_reason_="WAIT_FOR_TWO_STABLE_JK_REPORTS";return;}
     if (!fresh_word(n,0,t) || n.remote[0]!=0) {p2_arm_reason_="READ_1100_NATIVE_FIRST";return;}
     if (!fresh_word(n,3,t) || n.remote[9]!=2) {p2_arm_reason_="READ_1105_POWER_MODE_FIRST";return;}
     if (!fresh_word(n,6,t) || !n.remote[18] || n.remote[18]>1000) {p2_arm_reason_="READ_1110_SOC_FIRST";return;}
@@ -633,8 +634,11 @@ class Runtime final : public esphome::Component {
     const bool baseline=phase==P::Locked || phase==P::Entry;
     if(phase==P::Locked && (!fresh_word(n,0,t) || n.remote[0]!=0 ||
         !fresh_word(n,3,t) || n.remote[9]!=2 || !fresh_word(n,6,t) ||
-        n.remote[18]!=p2_soc_ || !near_zero(*w))) return e;
+        n.remote[18]!=p2_soc_ || !p2_.stable_baseline(*w))) return e;
     const bool remote_raw=n.remote[1] && n.remote[0]==1;
+    // Recheck the approved test bounds until activation is observed. Do not
+    // require the original discharge to remain after the zero command.
+    if(phase==P::Entry && !remote_raw && !ems_p2::baseline_in_bounds(*w)) return e;
     const bool native_after=passive && p2_native_at_ &&
       candidate_->expiry_probe_read_at() && candidate_->expiry_probe_mode()==0 &&
       n.remote[1] && n.remote[0]==0;
