@@ -59,6 +59,54 @@ inline bool sample_valid(const Role &role, const Sample &s,int64_t capture) {
          (role.kind!=2 || s.value==0 || s.value==1) &&
          (role.kind!=3 || std::floor(s.value)==s.value);
 }
+// Commissioning admission only: bounded discharge, not battery safety limits.
+// Sign follows the observed JK source (negative = discharge). A small
+// near-zero tolerance is unchanged; genuine charging is not admitted.
+inline bool baseline_current(double a) { return std::isfinite(a) && a>=-15 && a<=0.5; }
+inline bool baseline_in_bounds(const SourceWindow &w) {
+  return w.current && baseline_current(w.frame.rows[0].value) &&
+         baseline_current(w.frame.rows[12].value) &&
+         w.frame.rows[24].value<=10 && w.frame.rows[25].value<=10 &&
+         w.frame.rows[26].value<=10;
+}
+class StableBaseline {
+ public:
+  void observe(const Frame &f) {
+    for(size_t j=0;j<2;++j) {
+      const auto i=j*12;
+      const auto &v=f.rows[i];
+      auto &h=history_[j];
+      if (!sample_valid(roles[i],v,f.captured) || !baseline_current(v.value)) {
+        h={};continue;
+      }
+      if (!h.latest.valid || v.reported<h.latest.reported ||
+          (v.reported==h.latest.reported && v.value!=h.latest.value)) {
+        h={};h.latest=v;
+      } else if(v.reported>h.latest.reported) {
+        h.previous=h.latest;h.latest=v;
+      }
+    }
+  }
+  bool ready(const SourceWindow &w) const {
+    if (!baseline_in_bounds(w)) return false;
+    for(size_t j=0;j<2;++j) {
+      const auto i=j*12;
+      const auto &h=history_[j];
+      const auto &v=w.frame.rows[i];
+      // Distinct independently reported samples, not repeated HA snapshots.
+      // Two reports within the existing 30 s age ceiling and <=2 A variation
+      // per pack; this is a test repeatability criterion, not a safety cap.
+      if (!h.latest.valid || !h.previous.valid || v.reported!=h.latest.reported ||
+          v.value!=h.latest.value || h.previous.reported>=h.latest.reported ||
+          w.age_s[i]<0 || w.age_s[i]+double(h.latest.reported-h.previous.reported)>=30 ||
+          std::abs(h.latest.value-h.previous.value)>2) return false;
+    }
+    return true;
+  }
+ private:
+  struct History {Sample previous{},latest{};};
+  std::array<History,2> history_{};
+};
 class Receiver {
  public:
   // Receiver time is monotonic. UTC is used for source age, not lease authority.
@@ -72,6 +120,7 @@ class Receiver {
     initial_age_=initial;
     highest_capture_=f.captured; last_token_=f.token;
     frame_=f; received_=mono; wall_at_receive_=wall; present_=true;
+    baseline_.observe(f);
     return true;
   }
   const char *offer(const Frame &f,int64_t wall,uint64_t mono) {
@@ -105,7 +154,8 @@ class Receiver {
     pending_.reset();
     return ok?"ACCEPTED_AFTER_CLOCK_CATCHUP":"CAPTURE_OLD";
   }
-  void invalidate() {present_=false;pending_.reset();}
+  void invalidate() {present_=false;pending_.reset();baseline_={};}
+  bool stable_baseline(const SourceWindow &w) const {return baseline_.ready(w);}
   bool present() const {return present_;}
   const Frame &frame() const {return frame_;}
   // Conservatively account for elapsed receiver time even on a wall-clock setback.
@@ -172,6 +222,7 @@ class Receiver {
     return true;
   }
  private:
+  StableBaseline baseline_{};
   Frame frame_{};
   std::string last_token_;
   int64_t highest_capture_{},wall_at_receive_{};

@@ -1,7 +1,7 @@
 name: P2 zero-only candidate sequence and stock lock
 on:
   push:
-    branches: [codex/388-p2-zero-commissioning]
+    branches: [codex/388-p2-zero-commissioning, codex/388-p2-stable-discharge]
 concurrency:
   group: p2-esp-${{ github.ref }}
   cancel-in-progress: true

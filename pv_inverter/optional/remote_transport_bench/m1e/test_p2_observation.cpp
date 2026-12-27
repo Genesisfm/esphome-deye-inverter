@@ -91,5 +91,38 @@ int main() {
   assert(short_window && short_window->age_s[6]==27 && short_window->valid_until_ms==9000);
   assert(!window.source_window(108,9000,newer.token));
   assert(!window.source_window(105,6000,f.token));
+  // Stable discharge must be based on two distinct source reports per pack.
+  Receiver trial; Frame one=f;one.captured=200;one.token=std::string(32,'1');
+  for(auto &row:one.rows) row.reported=200;
+  one.rows[0].value=-8.7;one.rows[12].value=-9.0;
+  one.rows[24].value=2;one.rows[25].value=2;one.rows[26].value=1;
+  assert(trial.accept(one,200,1000));
+  auto first=trial.source_window(200,1000,one.token);
+  assert(first && !trial.stable_baseline(*first));
+  Frame two=one;two.captured=205;two.token=std::string(32,'2');
+  assert(trial.accept(two,205,6000)); // new packet, repeated reports
+  auto repeated=trial.source_window(205,6000,two.token);
+  assert(repeated && !trial.stable_baseline(*repeated));
+  Frame three=two;three.captured=210;three.token=std::string(32,'3');
+  three.rows[0].reported=210;three.rows[12].reported=210;
+  three.rows[0].value=-9.4;three.rows[12].value=-8.0;
+  assert(trial.accept(three,210,11000));
+  auto stable=trial.source_window(210,11000,three.token);
+  assert(stable && trial.stable_baseline(*stable));
+  auto bad=*stable;bad.frame.rows[24].value=10.1;
+  assert(!trial.stable_baseline(bad));
+  bad=*stable;bad.frame.rows[12].value=-15.1;
+  assert(!baseline_in_bounds(bad));
+  bad=*stable;bad.frame.rows[12].value=0.6;
+  assert(!baseline_in_bounds(bad));
+  bad=*stable;bad.age_s[0]=20;
+  assert(!trial.stable_baseline(bad)); // preceding independent sample aged out
+  Frame four=three;four.captured=220;four.token=std::string(32,'4');
+  four.rows[0].reported=220;four.rows[12].reported=220;four.rows[0].value=-13;
+  assert(trial.accept(four,220,21000));
+  auto changed=trial.source_window(220,21000,four.token);
+  assert(changed && !trial.stable_baseline(*changed)); // step exceeds 2 A
+  trial.invalidate();
+  assert(!trial.stable_baseline(*changed));
   std::cout<<"P2 observation source freshness and replay PASS\n";
 }
