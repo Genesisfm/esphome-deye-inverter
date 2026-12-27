@@ -215,3 +215,9 @@ The host native API dummy RTU scenario uses the actual HA packet decoder,
 source selector and entry driver in both publication orders, not a physical
 inverter or verified physical effect. Source-only negative tests retain the
 original clock/age/replay limits. No hardware upload or field authorization.
+
+A separate host-only deterministic interleaving changes the token after a
+frame was queued but before its pre-wire check. The real hub must deny
+transmission and report the exact unsent terminal before the same step can
+continue on a new current packet; the PTY must see no frame during the gap.
+The status completeness flag uses the same strict source selector.

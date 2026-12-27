@@ -473,6 +473,7 @@ class Runtime final : public esphome::Component {
     root["synthetic"]=true;
 #ifdef EMS_M3B_FENCED_DRIVER
     root["state"]=candidate_?candidate_phase(candidate_->phase()):"DISABLED";
+    if(candidate_) root["host_handover_retire_count"]=candidate_->host_handover_retire_count();
 #else
     root["state"]=device_?state_name(device_->state()):"DISABLED";
 #endif
@@ -587,7 +588,14 @@ class Runtime final : public esphome::Component {
       e.expiry_observe_until=candidate_expiry_until_;
     }
     e.context.mode=(p==P::Locked||p==P::Entry||p==P::NativeObservation)?Mode::Native:Mode::Remote;
-    if(std::getenv("EMS_P2_HANDOVER_CASE") && (p!=P::Locked || p2_.present())) {
+    if(const char *scenario=std::getenv("EMS_P2_HANDOVER_CASE");
+       scenario && (p!=P::Locked || p2_.present())) {
+      // Only a test can force token delivery at this exact instruction boundary.
+      // The packet still arrives through the actual HA native API/decoder.
+      if(std::string_view(scenario)=="prewire" && !host_p2_queue_gap_injected_ &&
+         candidate_ && candidate_->host_entry_queued_not_sent()) {
+        host_p2_token_=std::string(32,'b');host_p2_queue_gap_injected_=true;
+      }
       // The physical clock/packet and token ordering is exercised over the
       // host's real native API. Only the unrelated hardware inputs are dummy.
       const auto wall=int64_t(std::time(nullptr));
@@ -643,6 +651,7 @@ class Runtime final : public esphome::Component {
   Request candidate_request_{};
   ems_m3b::Phase candidate_last_phase_{ems_m3b::Phase::Locked};
   Time candidate_phase_at_{}, candidate_expiry_until_{};
+  bool host_p2_queue_gap_injected_{};
 #endif
   #ifdef EMS_M3B_FENCED_DRIVER
   std::unique_ptr<ems_m3b::Driver> candidate_;

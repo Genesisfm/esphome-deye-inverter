@@ -101,6 +101,7 @@ int main() {
   assert(!window.source_window(104,5000,newer.token));
   assert(window.offer(newer,104,5000)==std::string("WAITING_FOR_CLOCK"));
   assert(!window.source_window(104,5000,f.token)); // old heartbeat also blocked
+  assert(!window.complete(104,5000,f.token)); // status cannot say current while pending
   assert(!window.source_window(104,5000,newer.token));
   auto passive=window.passive_window(104,5000,newer.token);
   assert(passive && !passive->current && passive->valid_until_ms==13000);

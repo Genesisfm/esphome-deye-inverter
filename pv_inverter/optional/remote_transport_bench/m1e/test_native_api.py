@@ -210,7 +210,23 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
         def pair(reg,value):
             write(reg,value)
             read(reg,value)
-        if handover:
+        if handover=="prewire":
+            # Host-only precise interleaving: the producer changes the token
+            # after queue acceptance and before transmission. The real hub
+            # must deny the pre-wire request and deliver exactly on_not_sent.
+            await source_state("source_handover")
+            for _ in range(50):
+                st=await call("status")
+                if st["host_handover_retire_count"]:
+                    break
+                await asyncio.sleep(.01)
+            assert st["host_handover_retire_count"]==1 and st["state"]=="ENTRY",st
+            quiet(fd,.12)
+            packet("b"*32,max(start+1,int(time.time())-1))
+            await source_state("snapshot_complete_current")
+            for reg,value in ((1101,10),(1104,1),(1105,5),(1110,850),(1109,0),(1100,1)):
+                pair(reg,value)
+        elif handover:
             # First command is already on the wire. Introduce the real
             # independent HA token event before its packet/ACK; the exact
             # response may be accounted for, but no next FC16/FC03 may start.
@@ -263,7 +279,11 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
             # instance of every operation (expect() would reject duplicates).
             assert status["last_accepted"]["deadline"]==ticket["deadline"],status
             quiet(fd,.25)
-            print("P2 REAL SOURCE HANDOVER BOTH ORDERS + FULL ZERO ENTRY PASS")
+            if handover=="prewire":
+                assert status["host_handover_retire_count"]==1,status
+                print("P2 EXACT PRE-WIRE DENIAL + UNSENT CALLBACK + FULL ENTRY PASS")
+            else:
+                print("P2 REAL SOURCE HANDOVER BOTH ORDERS + FULL ZERO ENTRY PASS")
             return
         if expiry:
             bound=status["passive_expiry_until_ms"]

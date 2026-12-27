@@ -45,6 +45,13 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
        probe_expiry_(probe_expiry) {}
   Phase phase() const {return sequence_.phase();}
   bool available() const {return bool(provider_);}
+#ifdef USE_HOST
+  // Host-only deterministic injection of the queue/pre-wire interleaving.
+  bool host_entry_queued_not_sent() const {
+    return sequence_.phase()==Phase::Entry && busy_ && !wire_sent_ && !handover_retired_;
+  }
+  unsigned host_handover_retire_count() const {return host_handover_retire_count_;}
+#endif
   Time passive_expiry_until() const {return zero_ticket_?(expiry_until_?expiry_until_:issued_expiry_until_):0;}
   Time last_raw_read_at() const {return last_raw_;}
   bool zero_effect_seen() const {return zero_effect_seen_;}
@@ -389,7 +396,11 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     const auto *op=sequence_.next();
     if(handover_retired_ && busy_ && !wire_sent_ && pending_ && zero_ticket_ &&
        sequence_.phase()==Phase::Entry && addr==slave_ && op && op->match_request(request)) {
-      handover_retired_=busy_=false;return;
+      handover_retired_=busy_=false;
+#ifdef USE_HOST
+      ++host_handover_retire_count_;
+#endif
+      return;
     }
     fault("NOT_SENT");
   }
@@ -417,6 +428,9 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   uint16_t issued_watchdog_{};
   bool busy_{},wire_sent_{},first_{},zero_ticket_{},zero_effect_seen_{};
   bool probe_expiry_{},expiry_probe_attempted_{},expiry_probe_pending_{},handover_retired_{};
+#ifdef USE_HOST
+  unsigned host_handover_retire_count_{};
+#endif
   Time expiry_probe_read_at_{};
   uint16_t expiry_probe_mode_{},expiry_probe_watchdog_{};
   const char *first_fault_reason_{},*first_fault_provider_reason_{};

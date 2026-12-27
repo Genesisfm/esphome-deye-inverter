@@ -283,14 +283,9 @@ class Receiver {
   }
  public:
   bool complete(int64_t wall,uint64_t mono,const std::string &heartbeat) const {
-    if(!snapshot_current(wall,mono,heartbeat)) return false;
-    for(size_t i=0;i<roles.size();++i) {
-      const auto a=age(i,wall,mono);
-      // Binary states follow the independent frame age; they need not change
-      // value every report. Numeric source age follows existing #264/P1 policy.
-      if(a<0 || (roles[i].kind!=2 && a>=30)) return false;
-    }
-    return true;
+    // Diagnostic completeness must mean the same strict current source
+    // as admission, including pending/rejected newer packets.
+    return source_window(wall,mono,heartbeat).has_value();
   }
  private:
   StableBaseline baseline_{};
