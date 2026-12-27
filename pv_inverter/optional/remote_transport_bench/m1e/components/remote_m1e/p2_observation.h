@@ -34,6 +34,12 @@ struct NativePreflight {
     }
     return true;
   }
+  // Exactly one successfully qualified finish; failed qualification only
+  // waits inside the original read-only batch. No new reads or time budget.
+  bool consume(uint64_t now,const std::array<uint64_t,24> &words,bool qualified) {
+    if(!qualified || !ready(now,words)) return false;
+    stop();return true;
+  }
   void stop(){active=false;}
 };
 struct Role { const char *name; const char *unit; double min,max; int kind; };
@@ -211,58 +217,33 @@ class Receiver {
     double elapsed=std::max(double(wall-wall_at_receive_),double(mono-received_)/1000.0);
     return double(frame_.captured-s.reported)+initial_age_+elapsed+(roles[i].kind==1?s.value:0);
   }
+  // The HA packet already contains the exact token of the heartbeat event
+  // which generated all 27 rows. It is the coherent observation; the
+  // separately delivered watchdog token is independent liveness, not a
+  // second half which must arrive in lockstep. Its actual freshness remains
+  // a mandatory native gate in Runtime (unchanged 15 s).
   bool snapshot_current(int64_t wall,uint64_t mono,const std::string &heartbeat) const {
-    return present_ && heartbeat==frame_.token && wall>=wall_at_receive_ &&
+    return present_ && token_valid(heartbeat) && wall>=wall_at_receive_ &&
            mono>=received_ && double(initial_age_)+
            std::max(double(wall-wall_at_receive_),double(mono-received_)/1000.0)<12;
   }
-  // A new commissioning admission may not use the previous frame while a
-  // newer heartbeat packet is pending. No wall-clock allowance or new TTL.
-  // valid_until_ms is a ceiling on source freshness ONLY, not a Deye expiry,
-  // completion bound, owner authorization or permission to write.
-  std::optional<SourceWindow> source_window(int64_t wall,uint64_t mono,const std::string &heartbeat) const {
-    return window(wall,mono,heartbeat,false);
-  }
-  // Entry handover is NOT current evidence and must never authorize a new
-  // frame. Keep the prior complete window solely to pause the same accepted
-  // sequence or account for an already transmitted, correlated response.
-  // A rejected/expired packet, clock regression or invalid new source is not
-  // a handover. No added age allowance, no deadline or token renewal.
-  std::optional<SourceWindow> entry_window(int64_t wall,uint64_t mono,
-                                           const std::string &heartbeat,
-                                           bool require_baseline) const {
-    if(auto w=source_window(wall,mono,heartbeat)) return w;
-    if(!token_valid(heartbeat) || (highest_offered_>frame_.captured && !pending_))
-      return std::nullopt;
+  std::optional<SourceWindow> source_window(int64_t wall,uint64_t mono,
+                                            const std::string &heartbeat) const {
+    if(!snapshot_current(wall,mono,heartbeat) ||
+       (highest_offered_>frame_.captured && !pending_)) return std::nullopt;
+    // A valid but future-UTC packet can wait; it cannot renew or replace the
+    // prior coherent observation. A malformed/expired/regressed candidate
+    // is not a transition to tolerate, even if an old frame remains stored.
     if(pending_) {
-      if(wall<pending_wall_ || mono<pending_mono_ || mono-pending_mono_>=12000 ||
-         (heartbeat!=frame_.token && heartbeat!=pending_->token))
+      if(wall<pending_wall_ || mono<pending_mono_ || mono-pending_mono_>=12000)
         return std::nullopt;
       for(size_t i=0;i<roles.size();++i) {
-        const auto &s=pending_->rows[i]; const auto &role=roles[i];
+        const auto &s=pending_->rows[i];const auto &role=roles[i];
         if(!sample_valid(role,s,pending_->captured) ||
            (role.kind!=2 && double(pending_->captured-s.reported)+(role.kind==1?s.value:0)>=30))
           return std::nullopt;
       }
-      if(!pack_values_ok(*pending_,true) || (require_baseline && !baseline_values(*pending_)))
-        return std::nullopt;
     }
-    return window(wall,mono,heartbeat,true);
-  }
-  // Only for the passive phase: retain the original absolute source age while
-  // the newest token catches up. Not a current effect or write observation.
-  std::optional<SourceWindow> passive_window(int64_t wall,uint64_t mono,const std::string &heartbeat) const {
-    return window(wall,mono,heartbeat,true);
-  }
- private:
-  std::optional<SourceWindow> window(int64_t wall,uint64_t mono,const std::string &heartbeat,bool passive) const {
-    const bool current=!pending() && highest_offered_<=frame_.captured && snapshot_current(wall,mono,heartbeat);
-    // HA publishes heartbeat and packet separately. Even before a new
-    // packet arrives, a previous accepted frame can remain a bounded
-    // passive observation only. Neither its age nor its absolute ceiling
-    // changes; it cannot authorize writes or count as a fresh effect.
-    if (!current && !(passive && token_valid(heartbeat) &&
-         snapshot_current(wall,mono,frame_.token))) return std::nullopt;
     const auto elapsed=std::max(double(wall-wall_at_receive_),double(mono-received_)/1000.0);
     double remaining=12-initial_age_-elapsed;
     SourceWindow out{};
@@ -278,13 +259,29 @@ class Receiver {
     if(mono>std::numeric_limits<uint64_t>::max()-duration) return std::nullopt;
     out.valid_until_ms=mono+duration;
     out.frame=frame_;
-    out.current=current;
+    // Current means the coherent accepted frame is still fresh, NOT that
+    // a pending packet has been clock-validated. Never count that packet
+    // as physical effect or permit its data to renew this window.
+    out.current=true;
     return out;
   }
- public:
+  // One source qualification for EVERY phase (arm, prepare, submit, entry,
+  // observation and native confirmation). A pending future packet is
+  // evidence only to veto a conflicting or unsafe observation, never to
+  // authorize or extend it. Existing electrical limits are unchanged.
+  std::optional<SourceWindow> qualified_window(int64_t wall,uint64_t mono,
+      const std::string &heartbeat,bool admission,bool require_baseline) const {
+    auto w=source_window(wall,mono,heartbeat);
+    if(!w || !pack_values_ok(w->frame,admission) ||
+       (require_baseline && !baseline_values(w->frame))) return std::nullopt;
+    if(pending_ && (!pack_values_ok(*pending_,admission) ||
+       (require_baseline && (!baseline_values(*pending_) ||
+        std::abs(pending_->rows[0].value-w->frame.rows[0].value)>2 ||
+        std::abs(pending_->rows[12].value-w->frame.rows[12].value)>2))))
+      return std::nullopt;
+    return w;
+  }
   bool complete(int64_t wall,uint64_t mono,const std::string &heartbeat) const {
-    // Diagnostic completeness must mean the same strict current source
-    // as admission, including pending/rejected newer packets.
     return source_window(wall,mono,heartbeat).has_value();
   }
  private:

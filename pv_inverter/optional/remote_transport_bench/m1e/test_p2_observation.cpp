@@ -1,4 +1,5 @@
 #include "p2_observation.h"
+#include "ems_remote_guard_fixture.h"
 #include <cassert>
 #include <iostream>
 using namespace ems_p2;
@@ -20,7 +21,10 @@ int main() {
   assert(pre.ready(1100,words));
   words[9]=5;assert(!pre.ready(1100,words));words[9]=2;
   assert(!pre.ready(11000,words));
-  pre.stop();assert(!pre.ready(1100,words));assert(!pre.begin(1200,110));
+  assert(!pre.consume(1100,words,false)); // full read batch waits for qualified source
+  assert(pre.active && pre.mask==7);
+  assert(pre.consume(6100,words,true)); // exact same reads, no second preflight
+  assert(!pre.consume(6101,words,true));assert(!pre.begin(6200,110));
   NativePreflight incomplete;assert(incomplete.begin(1000,100));
   incomplete.receive(0,0);incomplete.receive(1,2);
   assert(!incomplete.ready(1100,words));
@@ -35,7 +39,8 @@ int main() {
   assert(r.age(0,100,1000)==1);
   assert(!r.accept(f,104,5000));
   assert(r.age(0,104,5000)==5);
-  assert(!r.complete(104,5000,std::string(32,'b')));
+  assert(r.complete(104,5000,std::string(32,'b'))); // liveness token arrived first
+  assert(!r.complete(104,5000,"invalid"));
   assert(!r.complete(99,5000,f.token));
   assert(!r.complete(100,13000,f.token)); // monotonic elapsed, frozen UTC
   Frame next=f;next.token=std::string(32,'b');next.captured=110;
@@ -96,23 +101,18 @@ int main() {
   newer.token=std::string(32,'b');newer.captured=105;
   for(auto &s:newer.rows) s.reported=104;
   newer.rows[6].value=25; // effective source age 26s at capture
-  auto before_packet=window.passive_window(104,5000,newer.token);
-  assert(before_packet && !before_packet->current && before_packet->valid_until_ms==13000);
-  assert(!window.source_window(104,5000,newer.token));
+  auto before_packet=window.source_window(104,5000,newer.token);
+  assert(before_packet && before_packet->current && before_packet->valid_until_ms==13000);
   assert(window.offer(newer,104,5000)==std::string("WAITING_FOR_CLOCK"));
-  assert(!window.source_window(104,5000,f.token)); // old heartbeat also blocked
-  assert(!window.complete(104,5000,f.token)); // status cannot say current while pending
-  assert(!window.source_window(104,5000,newer.token));
-  auto passive=window.passive_window(104,5000,newer.token);
-  assert(passive && !passive->current && passive->valid_until_ms==13000);
-  auto old_passive=window.passive_window(104,5000,f.token);
-  assert(old_passive && !old_passive->current && old_passive->valid_until_ms==13000);
-  assert(!window.passive_window(112,13000,newer.token));
+  auto pending=window.source_window(104,5000,newer.token);
+  assert(pending && pending->frame.token==f.token && pending->valid_until_ms==13000);
+  assert(window.complete(104,5000,f.token)); // still the original accepted frame
+  assert(!window.source_window(112,13000,newer.token)); // waiting never renews it
   assert(window.poll(105,6000)==std::string("ACCEPTED_AFTER_CLOCK_CATCHUP"));
   auto short_window=window.source_window(105,6000,newer.token);
   assert(short_window && short_window->age_s[6]==27 && short_window->valid_until_ms==9000);
   assert(!window.source_window(108,9000,newer.token));
-  assert(!window.source_window(105,6000,f.token));
+  assert(window.source_window(105,6000,f.token)); // packet arrived first
   // Stable discharge must be based on two distinct source reports per pack.
   Receiver trial; Frame one=f;one.captured=200;one.token=std::string(32,'1');
   for(auto &row:one.rows) row.reported=200;
@@ -146,8 +146,8 @@ int main() {
   assert(changed && !trial.stable_baseline(*changed)); // step exceeds 2 A
   trial.invalidate();
   assert(!trial.stable_baseline(*changed));
-  // Real entry selector, distinct 5 s heartbeat/packet publications.
-  // The original absolute source age survives both delivery orders.
+  // One coherent qualification throughout commissioning, regardless of
+  // raw heartbeat/attribute ordering. The original source ages still apply.
   Frame a=f;a.token=std::string(32,'a');a.captured=300;
   for(size_t i=0;i<roles.size();++i) a.rows[i]={0,300,true};
   for(size_t base:{size_t(0),size_t(12)}) {
@@ -157,52 +157,82 @@ int main() {
     for(size_t j:{size_t(7),size_t(9),size_t(10),size_t(11)}) a.rows[base+j].value=1;
   }
   assert(pack_values_ok(a,true) && baseline_values(a));
-  Receiver entry;
-  assert(entry.offer(a,300,1000)==std::string("ACCEPTED"));
-  auto initial=entry.entry_window(300,1000,a.token,true);
-  assert(initial && initial->current && initial->valid_until_ms==13000);
+  for(bool admission:{true,false}) for(bool baseline:{true,false}) {
+    Receiver entry;
+    auto qualified=[&](int64_t wall,uint64_t mono,const std::string &token) {
+      return entry.qualified_window(wall,mono,token,admission,baseline);
+    };
+    assert(entry.offer(a,300,1000)==std::string("ACCEPTED"));
+    auto initial=qualified(300,1000,a.token);
+    assert(initial && initial->current && initial->valid_until_ms==13000);
+    Frame b=a;b.captured=305;b.token=std::string(32,'b');
+    auto gap=qualified(305,6000,b.token);
+    assert(gap && gap->frame.token==a.token && gap->valid_until_ms==initial->valid_until_ms);
+    assert(entry.offer(b,305,6105)==std::string("ACCEPTED"));
+    assert(qualified(305,6105,b.token)->frame.token==b.token);
+    Frame c=b;c.captured=310;c.token=std::string(32,'c');
+    for(auto &row:c.rows) row.reported=310;
+    assert(entry.offer(c,310,11000)==std::string("ACCEPTED"));
+    auto reverse=qualified(310,11000,b.token);
+    assert(reverse && reverse->frame.token==c.token && reverse->valid_until_ms==23000);
+    Frame d=c;d.captured=315;d.token=std::string(32,'d');
+    assert(entry.offer(d,314,15000)==std::string("WAITING_FOR_CLOCK"));
+    auto clock=qualified(314,15000,d.token);
+    assert(clock && clock->frame.token==c.token && clock->valid_until_ms==23000);
+    assert(!qualified(313,15105,d.token)); // clock regression
+    assert(!qualified(322,23000,d.token)); // expired previous frame
+    assert(entry.poll(315,16000)==std::string("ACCEPTED_AFTER_CLOCK_CATCHUP"));
+    assert(qualified(315,16000,d.token)->frame.token==d.token);
+    assert(!qualified(315,16000,"invalid"));
+    entry.invalidate();
+    assert(!qualified(315,16000,d.token));
+  }
   Frame b=a;b.captured=305;b.token=std::string(32,'b');
-  auto gap=entry.entry_window(305,6000,b.token,true);
-  assert(gap && !gap->current && gap->valid_until_ms==initial->valid_until_ms);
-  assert(!entry.source_window(305,6000,b.token)); // no queue or send
-  assert(entry.offer(b,305,6105)==std::string("ACCEPTED"));
-  auto current=entry.entry_window(305,6105,b.token,true);
-  assert(current && current->current && current->frame.token==b.token);
-  Frame c=b;c.captured=310;c.token=std::string(32,'c');
-  for(auto &row:c.rows) row.reported=310;
-  assert(entry.offer(c,310,11000)==std::string("ACCEPTED"));
-  auto reverse=entry.entry_window(310,11000,b.token,true);
-  assert(reverse && !reverse->current && reverse->frame.token==c.token);
-  assert(!entry.source_window(310,11000,b.token));
-  assert(entry.entry_window(310,11105,c.token,true)->current);
-  Frame d=c;d.captured=315;d.token=std::string(32,'d');
-  assert(entry.offer(d,314,15000)==std::string("WAITING_FOR_CLOCK"));
-  auto clock=entry.entry_window(314,15000,d.token,true);
-  assert(clock && !clock->current && clock->valid_until_ms==23000);
-  assert(!entry.entry_window(313,15105,d.token,true)); // clock regression
-  assert(!entry.entry_window(314,15105,std::string(32,'e'),true)); // unrelated token
-  assert(entry.poll(315,16000)==std::string("ACCEPTED_AFTER_CLOCK_CATCHUP"));
-  assert(entry.entry_window(315,16000,d.token,true)->current);
-  assert(!entry.entry_window(315,16000,"invalid",true));
-  Receiver hard;assert(hard.accept(a,300,1000));
-  b.rows[3].value=1; // reported pack alarm: not a transient gap
-  assert(hard.offer(b,304,5000)==std::string("WAITING_FOR_CLOCK"));
-  assert(!hard.entry_window(304,5000,b.token,true));
-  Receiver p1;assert(p1.accept(a,300,1000));
-  b.rows[3].value=0;b.rows[24].value=26;
-  assert(p1.offer(b,304,5000)==std::string("WAITING_FOR_CLOCK"));
-  assert(!p1.entry_window(304,5000,b.token,true));
-  Receiver invalid_row;assert(invalid_row.accept(a,300,1000));
-  b.rows[24].value=0;b.rows[2].valid=false;
-  assert(invalid_row.offer(b,304,5000)==std::string("WAITING_FOR_CLOCK"));
-  assert(!invalid_row.entry_window(304,5000,b.token,true));
-  Receiver expired_gap;assert(expired_gap.accept(a,300,1000));
-  assert(!expired_gap.entry_window(312,13000,b.token,true));
+  auto rejects_pending=[&](Frame bad,bool admission,bool baseline) {
+    Receiver source;assert(source.accept(a,300,1000));
+    assert(source.offer(bad,304,5000)==std::string("WAITING_FOR_CLOCK"));
+    assert(!source.qualified_window(304,5000,bad.token,admission,baseline));
+  };
+  Frame bad_frame=b;bad_frame.rows[3].value=1;
+  rejects_pending(bad_frame,true,true);rejects_pending(bad_frame,false,false);
+  bad_frame=b;bad_frame.rows[24].value=26;
+  rejects_pending(bad_frame,true,true);rejects_pending(bad_frame,false,false);
+  bad_frame=b;bad_frame.rows[24].value=23;
+  rejects_pending(bad_frame,true,false);
+  bad_frame=b;bad_frame.rows[2].valid=false;
+  rejects_pending(bad_frame,true,true);rejects_pending(bad_frame,false,false);
+  bad_frame=b;bad_frame.rows[0].value=-11;
+  rejects_pending(bad_frame,true,true);
   Receiver rejected;assert(rejected.accept(a,300,1000));
-  b.captured=340;b.rows[2].valid=true;
+  b.captured=340;
   assert(rejected.offer(b,305,6000)==std::string("CLOCK_BEHIND_CAPTURE"));
-  assert(!rejected.entry_window(305,6000,b.token,true));
-  entry.invalidate();
-  assert(!entry.entry_window(315,16000,d.token,true));
-  std::cout<<"P2 observation source freshness, replay and bounded handover PASS\n";
+  assert(!rejected.qualified_window(305,6000,b.token,true,true));
+  // Separate fixed commissioning deadline from a renewing source window.
+  // Default guard remains source-bounded; no authorization on expired data.
+  using namespace ems_remote_fixture;
+  Context ctx;ctx.scope={1,1,1,{}};
+  ctx.authorized=ctx.checks_ok=ctx.local_ok=ctx.owner_clear=true;
+  ctx.native_baseline=ctx.transport_drained=true;ctx.mode=Mode::Native;
+  ctx.policy_until=31000;ctx.observations_until=3000;
+  Guard normal(1,true);assert(normal.confirm_native(1000,ctx,true));
+  assert(normal.issue(1000,ctx).deadline==3000);
+  Guard commissioning(2,true);assert(commissioning.confirm_native(1000,ctx,true));
+  assert(!commissioning.issue(1000,ctx,13001).valid());
+  auto ticket=commissioning.issue(1000,ctx,13000);
+  assert(ticket.valid() && ticket.deadline==13000);
+  assert(commissioning.accept(1200,ctx,{ticket,1}));
+  assert(commissioning.before_send(1400,ctx,ticket));
+  assert(commissioning.event(1500,ctx,ticket,Event::Sent));
+  ctx.observations_until=9000; // genuinely renewed observation, same ticket
+  assert(commissioning.event(3100,ctx,ticket,Event::Ack));
+  assert(commissioning.tick(8999,ctx));
+  assert(!commissioning.tick(9000,ctx)); // true source expiry still locks
+  Guard bounded(3,true);ctx.observations_until=4000;
+  assert(bounded.confirm_native(1000,ctx,true));
+  auto fixed=bounded.issue(1000,ctx,13000);
+  assert(fixed.deadline==13000);
+  ctx.observations_until=17000;
+  assert(bounded.tick(12999,ctx));
+  assert(!bounded.tick(13000,ctx)); // renewal cannot extend ticket
+  std::cout<<"P2 coherent source, preflight qualification, fixed ticket and hard limits PASS\n";
 }

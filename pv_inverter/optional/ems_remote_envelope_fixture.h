@@ -60,9 +60,9 @@ class EnvelopeFixture {
     pending_.reset(); applied_.reset();
     return true;
   }
-  Ticket issue(Time now, const Context &c, const Limits &limits) {
+  Ticket issue(Time now, const Context &c, const Limits &limits, Time commissioning_until=0) {
     if (!tick(now,c,limits) || !limits.valid()) return {};
-    return guard_.issue(now,c);
+    return guard_.issue(now,c,commissioning_until);
   }
   bool accept(Time now, const Context &c, const Limits &limits, const Envelope &envelope) {
     if (!tick(now,c,limits) || pending_ || !envelope.intent.valid(limits)) return false;

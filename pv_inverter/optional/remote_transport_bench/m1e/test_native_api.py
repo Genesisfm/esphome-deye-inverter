@@ -175,6 +175,10 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
         quiet(fd)
         prepare_name="prepare_zero" if zero else "prepare"
         submit_name="submit_zero" if zero else "submit"
+        if handover=="normal":
+            heartbeat("d"*32) # producer heartbeat ahead before admission
+            await source_state("source_handover")
+            await source_state("snapshot_complete_current")
         ticket=await call(prepare_name,scope)
         assert ticket["accepted"] and ticket["reason"]=="TICKET_ISSUED",ticket
         assert ticket["boot"]==boot and ticket["state"]=="NATIVE"
@@ -211,7 +215,7 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
             write(reg,value)
             read(reg,value)
         if handover=="prewire":
-            # Host-only precise interleaving: the producer changes the token
+            # Host-only precise interleaving: the observation reserve shrinks
             # after queue acceptance and before transmission. The real hub
             # must deny the pre-wire request and deliver exactly on_not_sent.
             await source_state("source_handover")
@@ -228,8 +232,8 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
                 pair(reg,value)
         elif handover:
             # First command is already on the wire. Introduce the real
-            # independent HA token event before its packet/ACK; the exact
-            # response may be accounted for, but no next FC16/FC03 may start.
+            # independent HA token before its packet/ACK. The still fresh
+            # coherent frame permits the next read without requiring lockstep.
             expect(fd,[126,16,4,0x4d,0,1,2,0,10])
             if handover=="invalid":
                 client.send_home_assistant_state("sensor.ems_p2_observation","packet","bad-packet")
@@ -246,18 +250,20 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
             heartbeat("b"*32)
             await source_state("source_handover")
             os.write(fd,frame([126,16,4,0x4d,0,1]))
-            quiet(fd,.12)
+            # No forced pause: the original accepted frame is still fresh.
+            expect(fd,[126,3,4,0x4d,0,1])
             packet("b"*32,max(start+1,int(time.time())-1))
             await source_state("snapshot_complete_current")
             # Opposite delivery order during the correlated FC03 response.
-            expect(fd,[126,3,4,0x4d,0,1])
             packet("c"*32,int(time.time()))
             await source_state("source_handover")
             os.write(fd,frame([126,3,2,0,10]))
-            quiet(fd,.12)
+            # Next write does not wait for the separately published token.
+            write(1104,1)
             heartbeat("c"*32)
             await source_state("snapshot_complete_current")
-            for reg,value in ((1104,1),(1105,5),(1110,850),(1109,0),(1100,1)):
+            read(1104,1)
+            for reg,value in ((1105,5),(1110,850),(1109,0),(1100,1)):
                 pair(reg,value)
         else:
             for reg,value in ((1101,10),(1104,1),(1105,5),(1110,850),(1109,0),(1100,1)):

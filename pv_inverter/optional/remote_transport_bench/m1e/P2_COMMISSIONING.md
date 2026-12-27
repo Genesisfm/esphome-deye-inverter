@@ -195,29 +195,40 @@ Native baseline need not already be zero. Robert and installer approved at most 
 The first accepted on-installation P2 command was followed by `FAULT_LOCKED/CANCELLED`; the HMI and a new FC03 1100=0 later confirmed normal TOU, but there was no verified zero effect or expiry. The exact initiating cause was not retained. The EMS fault timestamp was close to the short immutable entry-ticket deadline; this is correlation, not proof of cause. The driver now retains the first fault reason, phase, register, receiver time, original ticket deadline and provider reason through a later local revoke. A completed/in-flight P2 entry transaction no longer has to reserve a second full completion interval; every new queue and pre-wire decision still requires the original completion bound, and every response still needs a current source, exact scope and unchanged absolute deadlines. No watchdog, age, native safety limits or physical acceptance criteria changed. Do not retry P2 before CI and existing native-control recovery are verified.
 
 
-### Bounded entry source handover (follow-up to #388)
+### Coherent observation and fixed command lifetime (follow-up to #388)
 
-The HA attribute and independent heartbeat arrive separately, even though
-the packet embeds the trigger token. Strict current-token selection is
-unchanged for admission and every actual queue/pre-wire decision. During an
-already accepted zero-only ENTRY, a complete previous observation can
-temporarily support waiting and accounting for an already transmitted
-correlated response only; it retains its original age and absolute source
-bound. No current source means no new frame. A pre-wire denial during a
-qualified handover may continue the exact unsent step only after the hub's
-matching terminal `on_not_sent` callback, never after a sent/uncertain request.
-No new lease, watchdog refresh, additional write, or automatic exit. No
-change to normal/positive paths, HA mapping, or hard native/BMS/P1 limits.
-Rejected, invalid, stale or regressed sources and an elapsed immutable ticket
-remain fail-closed. A new pending packet is screened for invalid samples and
-hard pack/P1/baseline conditions; it cannot grant authority until current.
-The host native API dummy RTU scenario uses the actual HA packet decoder,
-source selector and entry driver in both publication orders, not a physical
-inverter or verified physical effect. Source-only negative tests retain the
-original clock/age/replay limits. No hardware upload or field authorization.
+The HA attribute is an atomic 27-row snapshot with its triggering heartbeat
+token and original source timestamps. The separate watchdog heartbeat is
+still mandatory independent liveness (15 s, two valid tokens) but does not
+have to equal the latest packet's token. A fresh, accepted complete frame
+is usable in every phase until its original 12 s packet or 30 s row ceiling.
+A future-UTC candidate cannot extend it or prove effect; invalid or unsafe
+candidate data vetoes qualification, as do missing/expired observations,
+clock regression, actual bus faults and hard BMS/P1/native protections.
+The status handover flag is informational; completeness describes the
+accepted frame. After a successful single FC03 batch the preflight waits
+within the original 10 s for all current native/BMS/P1/baseline conditions
+and atomically arms, without another query or timeout renewal.
 
-A separate host-only deterministic interleaving changes the token after a
-frame was queued but before its pre-wire check. The real hub must deny
-transmission and report the exact unsent terminal before the same step can
-continue on a new current packet; the PTY must see no frame during the gap.
-The status completeness flag uses the same strict source selector.
+For supervised zero only, the ticket is capped at 12 s from issuance and
+the existing 30 s arm expiry (whichever is earlier). Its lifetime is
+independent of the remaining age of one snapshot. Every actual queue and
+pre-wire decision still requires current qualified source and sufficient
+completion reserve; every response must meet current evidence, immutable
+ticket/scope and exact correlation. A still valid but too short observation
+can defer a never-sent step under the same ticket; only its exact terminal
+on_not_sent callback can resume it. A sent/uncertain frame is never retried.
+The same rule applies to the single passive FC03 query. No automatic exit,
+watchdog refresh, positive command, extra physical writes or age extensions.
+The native watchdog and 240 s passive bound remain unchanged. Actual JK
+reports after raw read and independent native HMI verification remain
+required; pending future data never proves either effect.
+
+Host regression exercises the shipped packet decoder and exact driver in
+both delivery orders, including prepare, entry, short reserve retirement,
+and invalid-source no-further-transmission. Unit regressions cover the
+shared source qualification in all admission/passive combinations, atomic
+preflight and immutable ticket boundaries. Existing passive-watchdog,
+negative and positive-lock tests remain. No physical inverter proof
+or production/live authorization is implied; use a single supervised
+commissioning after all CI and existing native-control recovery are green.
