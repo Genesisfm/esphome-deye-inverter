@@ -124,12 +124,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
       // only records raw words; the separate physical event remains required.
       if (probe_expiry_ && !expiry_probe_attempted_ &&
           t>=last_raw_ && t-last_raw_>=uint64_t(plan_.watchdog)*1000) {
-        if (!expiry_probe_fits(v,t,0)) {
-#ifndef USE_HOST
-          if (!v.observation_current) return; // still bounded by expiry_observation_ok
-#endif
-          fault();return;
-        }
+        if (!expiry_probe_fits(v,t,0)) {fault();return;}
         expiry_probe_attempted_=expiry_probe_pending_=busy_=true;
         if (!Base::queue_pdu(std::span<const uint8_t>(expiry_probe_pdu_))) fault();
         return;
@@ -286,9 +281,8 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   bool expiry_probe_fits(const Evidence &v,Time t,uint64_t wire_us) const {
     const auto until=std::min({expiry_until_,v.expiry_observe_until,v.context.observations_until});
     return expiry_observation_ok(v,t) && t<until &&
-#ifndef USE_HOST
-           v.observation_current &&
-#endif
+           // This is a fixed read only. A noncurrent passive frame may
+           // never count as a new independent effect or write authorization.
            v.completion_ms>wire_us/1000+(wire_us%1000!=0) && v.completion_ms<until-t;
   }
   bool exit_ok(const Evidence &v,Time t) const {

@@ -111,21 +111,26 @@ class Runtime final : public esphome::Component {
   void set_p2_native_inputs(std::function<P2NativeInputs()> cb){p2_inputs_=std::move(cb);}
   void p2_arm() {
     using P=ems_m3b::Phase;
-    if (!candidate_ || !candidate_->available() || !p2_inputs_ || p2_armed_ ||
-        candidate_->phase()!=P::Locked || !p2_transport_ready()) return;
+    if (p2_armed_) {p2_arm_reason_="ALREADY_ARMED_ON_THIS_BOOT";return;}
+    if (!candidate_ || !candidate_->available() || !p2_inputs_ ||
+        candidate_->phase()!=P::Locked || !p2_transport_ready()) {
+      p2_arm_reason_="PROVIDER_OR_TRANSPORT_NOT_READY";return;
+    }
     const auto t=esphome::millis_64();const auto n=p2_inputs_();
     const auto w=p2_.source_window(n.wall,t,n.heartbeat);
     // Operator presses only after seeing normal HMI TOU and clearing the
     // supervised test area. This is an attestation, not automatic HMI proof.
-    if (!w || !native_ok(n) || !pack_ok(*w,true) || !near_zero(*w) ||
-        !fresh_word(n,0,t) || n.remote[0]!=0 ||
-        !fresh_word(n,3,t) || n.remote[9]!=2 ||
-        !fresh_word(n,6,t) || !n.remote[18] || n.remote[18]>1000) return;
+    if (!w) {p2_arm_reason_="WAIT_FOR_CURRENT_JK_P1_FRAME";return;}
+    if (!native_ok(n) || !pack_ok(*w,true)) {p2_arm_reason_="NATIVE_BMS_P1_OR_CAP_NOT_READY";return;}
+    if (!near_zero(*w)) {p2_arm_reason_="PACKS_NOT_AT_ZERO_BASELINE";return;}
+    if (!fresh_word(n,0,t) || n.remote[0]!=0) {p2_arm_reason_="READ_1100_NATIVE_FIRST";return;}
+    if (!fresh_word(n,3,t) || n.remote[9]!=2) {p2_arm_reason_="READ_1105_POWER_MODE_FIRST";return;}
+    if (!fresh_word(n,6,t) || !n.remote[18] || n.remote[18]>1000) {p2_arm_reason_="READ_1110_SOC_FIRST";return;}
     const Id session=(Id(esp_random())<<32)|Id(esp_random());
     if (!session) return;
     p2_scope_={boot_,1,session,{}};
     p2_soc_=uint16_t(n.remote[18]);
-    p2_armed_=true; p2_arm_at_=t; p2_expiry_=t+240000;
+    p2_armed_=true; p2_arm_at_=t; p2_expiry_=t+240000;p2_arm_reason_="ARMED";
   }
   void p2_confirm_native() {
     using P=ems_m3b::Phase;
@@ -437,6 +442,7 @@ class Runtime final : public esphome::Component {
     if (candidate_ && candidate_->available()) {
       auto arm=root["p2_arm"].to<JsonObject>();
       const auto t=esphome::millis_64();
+      arm["reason"]=p2_arm_reason_;
       arm["armed"]=p2_armed_ && !p2_cancelled_ && !p2_issued_ && t-p2_arm_at_<30000;
       arm["owner"]=std::to_string(p2_scope_.owner);
       arm["generation"]=std::to_string(p2_scope_.generation);
@@ -577,6 +583,7 @@ class Runtime final : public esphome::Component {
   Time p2_arm_at_{},p2_expiry_{},p2_native_at_{};
   uint16_t p2_soc_{};
   bool p2_armed_{},p2_issued_{},p2_cancelled_{};
+  const char *p2_arm_reason_{"NOT_ARMED"};
   bool p2_transport_ready() const {
     // Real configured timeout and error epoch, no assertion that a late
     // identical Modbus reply is impossible. Physical P2a only.
@@ -635,7 +642,8 @@ class Runtime final : public esphome::Component {
     e.context.checks_ok=e.context.local_ok=true;
     e.context.native_baseline=baseline || native_after;
     e.context.transport_drained=true; // boot fence clean, no failed/retired response epoch
-    e.context.mode=native_after?Mode::Native:(remote_raw?Mode::Remote:Mode::Native);
+    e.context.mode=native_after?Mode::Native:(remote_raw?Mode::Remote:
+      (n.remote[1] && n.remote[0]==0?Mode::Native:Mode::Unknown));
     e.context.policy_until=e.safe_until=std::min(p2_expiry_,p2_arm_at_+30000);
     e.context.observations_until=w->valid_until_ms;
     // Zero-only: bounds are not permission for any positive command.

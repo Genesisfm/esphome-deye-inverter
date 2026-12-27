@@ -136,7 +136,11 @@ class Receiver {
  private:
   std::optional<SourceWindow> window(int64_t wall,uint64_t mono,const std::string &heartbeat,bool passive) const {
     const bool current=!pending() && highest_offered_<=frame_.captured && snapshot_current(wall,mono,heartbeat);
-    if (!current && !(passive && pending_ && pending_->token==heartbeat &&
+    // HA publishes heartbeat and packet separately. Even before a new
+    // packet arrives, a previous accepted frame can remain a bounded
+    // passive observation only. Neither its age nor its absolute ceiling
+    // changes; it cannot authorize writes or count as a fresh effect.
+    if (!current && !(passive && token_valid(heartbeat) &&
          snapshot_current(wall,mono,frame_.token))) return std::nullopt;
     const auto elapsed=std::max(double(wall-wall_at_receive_),double(mono-received_)/1000.0);
     double remaining=12-initial_age_-elapsed;
