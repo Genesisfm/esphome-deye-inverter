@@ -207,6 +207,12 @@ async def scenario(fd,zero=False,expiry=None):
             quiet(fd,.25) # raw native observation can precede physical evidence
             assert (await call("status"))["state"]=="EXPIRY_OBSERVATION"
             terminal="EXPIRY_OBSERVED" if expiry=="verified" else "FAULT_LOCKED"
+            if expiry=="verified":
+                # Wait for the single, expiry-only read after the dummy
+                # watchdog interval. No writes may appear on this PTY.
+                assert await asyncio.to_thread(lambda: bool(select.select([fd],[],[],12)[0]))
+                expect(fd,bytes([126,3,0x04,0x4c,0,2]))
+                os.write(fd,frame(bytes([126,3,4,0,0,0,0])))
             for _ in range(260):
                 status=await call("status")
                 assert status["passive_expiry_until_ms"]==bound,status
@@ -215,6 +221,9 @@ async def scenario(fd,zero=False,expiry=None):
                 assert status["state"]=="EXPIRY_OBSERVATION",status
                 await asyncio.sleep(.05)
             assert status["state"]==terminal and not status["physical_native_verified"],status
+            if expiry=="verified":
+                assert status["expiry_probe"]["reg1100_raw"]==0 and status["expiry_probe"]["reg1101_raw"]==0,status
+                assert not status["expiry_probe"]["physical_effect_verified"],status
             assert not (await call("refresh_zero",refresh))["accepted"]
             assert not (await call("prepare_zero",scope))["accepted"]
             quiet(fd,.5) # no automatic refresh, exit or positive command

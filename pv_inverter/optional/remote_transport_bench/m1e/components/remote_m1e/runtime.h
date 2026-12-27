@@ -128,7 +128,9 @@ class Runtime final : public esphome::Component {
     v.limits={900,20,90};v.timing_proven=v.correlation_proven=true;v.bounded_completion_ms=50;
 #ifdef EMS_M3B_FENCED_DRIVER
     // Isolated host only. Dummy PTY, synthetic bounds and physical events.
-    candidate_=std::make_unique<ems_m3b::Driver>(hub_,126,boot_,[this]{return candidate_evidence();});
+    const char *expiry_case=std::getenv("EMS_P2_EXPIRY_CASE");
+    candidate_=std::make_unique<ems_m3b::Driver>(hub_,126,boot_,[this]{return candidate_evidence();},
+                   expiry_case && std::string_view(expiry_case)=="verified");
     if (!candidate_->confirm_native()) candidate_->revoke();
 #else
     device_=std::make_unique<BenchRemoteDevice>(hub_,source_,boot_,true);
@@ -149,7 +151,7 @@ class Runtime final : public esphome::Component {
         // Mandatory additional observation bound, not physical proof.
         e.context.observations_until=std::min(e.context.observations_until,window->valid_until_ms);
         return e;
-      });
+      },true);
     } else candidate_=std::make_unique<ems_m3b::Driver>(hub_,1,boot_);
 #endif
 #endif
@@ -406,6 +408,13 @@ class Runtime final : public esphome::Component {
 #ifdef EMS_M3B_FENCED_DRIVER
     if(candidate_ && candidate_->passive_expiry_until())
       root["passive_expiry_until_ms"]=std::to_string(candidate_->passive_expiry_until());
+    if(candidate_ && candidate_->expiry_probe_read_at()) {
+      auto probe=root["expiry_probe"].to<JsonObject>();
+      probe["receiver_read_at_ms"]=std::to_string(candidate_->expiry_probe_read_at());
+      probe["reg1100_raw"]=candidate_->expiry_probe_mode();
+      probe["reg1101_raw"]=candidate_->expiry_probe_watchdog();
+      probe["physical_effect_verified"]=false;
+    }
 #endif
     if (accepted_request_) {
       const auto &r=*accepted_request_;
@@ -459,7 +468,8 @@ class Runtime final : public esphome::Component {
     // Test-only provider for autonomous expiry. No physical source mapping.
     const char *expiry_case=std::getenv("EMS_P2_EXPIRY_CASE");
     if(expiry_case && candidate_request_.sequence) {
-      if(!candidate_expiry_until_) candidate_expiry_until_=t+10000;
+      if(!candidate_expiry_until_) candidate_expiry_until_=t+
+          (std::string_view(expiry_case)=="verified"?25000:10000);
       e.expiry_observe_until=candidate_expiry_until_;
     }
     e.context.mode=(p==P::Locked||p==P::Entry||p==P::NativeObservation)?Mode::Native:Mode::Remote;
@@ -473,15 +483,29 @@ class Runtime final : public esphome::Component {
     if(expiry_case && p==P::ExpiryObservation) {
       // Exercise passive observation after loss of write authority.
       e.safe_until=t; e.context.policy_until=t;
-      if(t>candidate_phase_at_+150) {
-        e.context.mode=Mode::Native;
-        e.expiry_mode_read_at=candidate_phase_at_+150;
-      }
-      if(t>candidate_phase_at_+1500 && std::string_view(expiry_case)!="raw_only") {
-        e.observation=O::ExpiryNative;
-        e.observed_at=candidate_phase_at_+1500;
-        e.observed_request=candidate_request_;
-        if(std::string_view(expiry_case)=="foreign") ++e.observed_request.sequence;
+      if(std::string_view(expiry_case)=="verified") {
+        // Host case: actual fixed FC03 response, then explicitly synthetic
+        // physical evidence. Do not equate the response with physical proof.
+        if(const auto read=candidate_->expiry_probe_read_at()) {
+          e.context.mode=Mode::Native;
+          e.expiry_mode_read_at=read;
+          if(t>read+150) {
+            e.observation=O::ExpiryNative;
+            e.observed_at=read+150;
+            e.observed_request=candidate_request_;
+          }
+        }
+      } else {
+        if(t>candidate_phase_at_+150) {
+          e.context.mode=Mode::Native;
+          e.expiry_mode_read_at=candidate_phase_at_+150;
+        }
+        if(t>candidate_phase_at_+1500 && std::string_view(expiry_case)!="raw_only") {
+          e.observation=O::ExpiryNative;
+          e.observed_at=candidate_phase_at_+1500;
+          e.observed_request=candidate_request_;
+          if(std::string_view(expiry_case)=="foreign") ++e.observed_request.sequence;
+        }
       }
     }
     return e;

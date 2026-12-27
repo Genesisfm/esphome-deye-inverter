@@ -33,11 +33,16 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
  public:
   using Base=esphome::modbus::ModbusClientDevice;
   using Provider=std::function<Evidence()>;
-  Driver(esphome::modbus::ModbusClientHub *hub,uint8_t slave,Id boot,Provider provider={})
-      :Base(hub,slave),slave_(slave),guard_(boot,bool(provider)),provider_(std::move(provider)) {}
+  Driver(esphome::modbus::ModbusClientHub *hub,uint8_t slave,Id boot,Provider provider={},
+         bool probe_expiry=false)
+      :Base(hub,slave),slave_(slave),guard_(boot,bool(provider)),provider_(std::move(provider)),
+       probe_expiry_(probe_expiry) {}
   Phase phase() const {return sequence_.phase();}
   bool available() const {return bool(provider_);}
   Time passive_expiry_until() const {return zero_ticket_?(expiry_until_?expiry_until_:issued_expiry_until_):0;}
+  Time expiry_probe_read_at() const {return expiry_probe_read_at_;}
+  uint16_t expiry_probe_mode() const {return expiry_probe_mode_;}
+  uint16_t expiry_probe_watchdog() const {return expiry_probe_watchdog_;}
   bool confirm_native() {
     auto v=sample(); auto t=now();
     return sequence_.phase()==Phase::Locked && (v.profile_verified || v.zero_trial_authorized) && v.correlated &&
@@ -63,7 +68,8 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     // This checks arithmetic, not the physical validity of watchdog units.
     if (!v.expiry_observe_until || v.expiry_observe_until!=issued_expiry_until_ ||
         v.watchdog!=issued_watchdog_ || v.expiry_observe_until<=intent.request.ticket.deadline ||
-        uint64_t(v.watchdog)*1000>=v.expiry_observe_until-intent.request.ticket.deadline)
+        uint64_t(v.watchdog)*1000>=v.expiry_observe_until-intent.request.ticket.deadline ||
+        v.completion_ms>=v.expiry_observe_until-intent.request.ticket.deadline-uint64_t(v.watchdog)*1000)
       return false;
 #endif
     if (!guard_.accept(t,v.context,v.limits,intent)) return false;
@@ -97,9 +103,21 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
       // Passive evidence may arrive after the write lease ended. Do not
       // renew that lease or equate elapsed time / raw mode zero with TOU.
       if (!expiry_observation_ok(v,t)) {fault();return;}
-      if (v.observation==Evidence::Observation::ExpiryNative &&
+      // Read once, no refresh, no retry. The last entry read is an upper
+      // bound on when the candidate watchdog was staged. The actual probe
+      // only records raw words; the separate physical event remains required.
+      if (probe_expiry_ && !expiry_probe_attempted_ &&
+          t>=last_raw_ && t-last_raw_>=uint64_t(plan_.watchdog)*1000) {
+        if (!expiry_probe_fits(v,t,0)) {fault();return;}
+        expiry_probe_attempted_=expiry_probe_pending_=busy_=true;
+        if (!Base::queue_pdu(std::span<const uint8_t>(expiry_probe_pdu_))) fault();
+        return;
+      }
+      const auto raw_at=probe_expiry_?expiry_probe_read_at_:v.expiry_mode_read_at;
+      if ((!probe_expiry_ || (raw_at && expiry_probe_mode_==0)) &&
+          v.observation==Evidence::Observation::ExpiryNative &&
           same(v.observed_request,pending_->request) &&
-          v.expiry_mode_read_at>last_raw_ && v.expiry_mode_read_at<=v.observed_at &&
+          raw_at>last_raw_ && raw_at<=v.observed_at &&
           v.observed_at<=t && v.context.mode==Mode::Native &&
           v.context.native_baseline && v.context.transport_drained) {
         sequence_.expiry_native_observed();
@@ -176,7 +194,8 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
 #ifndef USE_HOST
     if (ticket.valid() && zero) {
       if (v.expiry_observe_until<=ticket.deadline ||
-          uint64_t(v.watchdog)*1000>=v.expiry_observe_until-ticket.deadline) {
+          uint64_t(v.watchdog)*1000>=v.expiry_observe_until-ticket.deadline ||
+          v.completion_ms>=v.expiry_observe_until-ticket.deadline-uint64_t(v.watchdog)*1000) {
         guard_.stop(); return {};
       }
       issued_expiry_until_=v.expiry_observe_until;
@@ -218,7 +237,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   }
   bool expiry_observation_ok(const Evidence &v,Time t) const {
     // Both original and current qualified bounds apply; no extension.
-    return zero_ticket_ && pending_ && !busy_ && !sequence_.next() &&
+    return zero_ticket_ && pending_ && (!busy_ || expiry_probe_pending_) && !sequence_.next() &&
            expiry_until_ && t<std::min(expiry_until_,v.expiry_observe_until) &&
            v.zero_trial_authorized && v.correlated && v.context.checks_ok &&
            v.context.local_ok && v.context.owner_clear &&
@@ -226,12 +245,28 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
            same(v.bounded_request,pending_->request) &&
            t<v.context.observations_until;
   }
+  // Fixed FC03 of the two already observed registers, not a generic poll.
+  static constexpr std::array<uint8_t,5> expiry_probe_pdu_{3,0x04,0x4c,0,2};
+  bool expiry_probe_matches(uint8_t addr,std::span<const uint8_t> in) const {
+    return addr==slave_ && in.size()==expiry_probe_pdu_.size() &&
+           std::equal(in.begin(),in.end(),expiry_probe_pdu_.begin());
+  }
+  bool expiry_probe_fits(const Evidence &v,Time t,uint64_t wire_us) const {
+    const auto until=std::min({expiry_until_,v.expiry_observe_until,v.context.observations_until});
+    return expiry_observation_ok(v,t) && t<until &&
+           v.completion_ms>wire_us/1000+(wire_us%1000!=0) && v.completion_ms<until-t;
+  }
   bool exit_ok(const Evidence &v,Time t) const {
     return (zero_ticket_?v.zero_trial_authorized:v.profile_verified) && v.exit_verified && v.correlated &&
            v.completion_ms>0 && t<v.exit_until && v.completion_ms<v.exit_until-t;
   }
   bool authorize_before_wire(uint8_t addr,std::span<const uint8_t> pdu,uint64_t wire_us) override {
     auto v=sample();const auto t=now();const auto *op=sequence_.next();
+    if (expiry_probe_pending_ && sequence_.phase()==Phase::ExpiryObservation) {
+      const bool ok=busy_ && expiry_probe_matches(addr,pdu) && expiry_probe_fits(v,t,wire_us);
+      if (!ok) {guard_.stop();sequence_.fault();pending_.reset();expiry_probe_pending_=false;}
+      return ok;
+    }
     bool ok=busy_ && addr==slave_ && op && op->match_request(pdu);
     if (sequence_.phase()==Phase::Exit)
       ok=ok && exit_ok(v,t) && v.completion_ms>wire_us/1000+(wire_us%1000!=0);
@@ -245,6 +280,10 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   }
   void on_sent(uint8_t addr,std::span<const uint8_t> request) override {
     auto v=sample();const auto *op=sequence_.next();
+    if (expiry_probe_pending_ && sequence_.phase()==Phase::ExpiryObservation) {
+      if (!busy_ || !expiry_probe_matches(addr,request)) fault();
+      return;
+    }
     if (!busy_ || addr!=slave_ || !op || !op->match_request(request)) {fault();return;}
     if (first_ && sequence_.phase()!=Phase::Exit) {
       if (!pending_ || !guard_.event(now(),v.context,v.limits,pending_->request.ticket,
@@ -253,6 +292,16 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   }
   void on_response(uint8_t addr,std::span<const uint8_t> request,std::span<const uint8_t> response) override {
     auto v=sample();const auto t=now();const auto *op=sequence_.next();
+    if (expiry_probe_pending_ && sequence_.phase()==Phase::ExpiryObservation) {
+      if (!busy_ || !expiry_probe_matches(addr,request) || !expiry_observation_ok(v,t) ||
+          response.size()!=6 || response[0]!=3 || response[1]!=4) {fault();return;}
+      expiry_probe_mode_=uint16_t(response[2])<<8|response[3];
+      expiry_probe_watchdog_=uint16_t(response[4])<<8|response[5];
+      expiry_probe_read_at_=t;
+      expiry_probe_pending_=busy_=false;
+      if (expiry_probe_mode_!=0) fault();
+      return;
+    }
     const bool exiting=sequence_.phase()==Phase::Exit;
     if (!busy_ || addr!=slave_ || !op || (exiting?!exit_ok(v,t):!still_valid(v,t,0))) {fault();return;}
     const bool read=!op->write;
@@ -268,7 +317,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   void on_not_sent(uint8_t,std::span<const uint8_t>) override {fault();}
   bool on_no_response(uint8_t,std::span<const uint8_t>) override {fault();return false;}
   void on_error(uint8_t,std::span<const uint8_t>,esphome::modbus::ExceptionCode) override {fault();}
-  void fault(){guard_.stop();sequence_.fault();pending_.reset();busy_=false;Base::clear_tx_queue_for_device();}
+  void fault(){guard_.stop();sequence_.fault();pending_.reset();busy_=expiry_probe_pending_=false;Base::clear_tx_queue_for_device();}
   uint8_t slave_;
   EnvelopeFixture guard_;
   Provider provider_;
@@ -278,6 +327,9 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   Time last_raw_{}, expiry_until_{}, issued_expiry_until_{};
   uint16_t issued_watchdog_{};
   bool busy_{},first_{},zero_ticket_{};
+  bool probe_expiry_{},expiry_probe_attempted_{},expiry_probe_pending_{};
+  Time expiry_probe_read_at_{};
+  uint16_t expiry_probe_mode_{},expiry_probe_watchdog_{};
 };
 } // namespace ems_m3b
 
