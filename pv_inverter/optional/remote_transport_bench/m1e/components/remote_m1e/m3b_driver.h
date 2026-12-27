@@ -1,6 +1,10 @@
 // Compiled only against exact M1c-patched 2026.12.2 in candidate CI.
 // Real ModbusClientDevice; no action/config can install a trusted provider.
 #pragma once
+#include "esphome/core/defines.h"
+// ESPHome's generated umbrella header includes component headers directly.
+// Keep the entire fenced driver out of unpatched/observation-only builds.
+#ifdef EMS_M3B_FENCED_DRIVER
 #include "m3b_protocol.h"
 #include "ems_remote_envelope_fixture.h"
 #include "esphome/components/modbus/modbus.h"
@@ -207,3 +211,5 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   bool busy_{},first_{},zero_ticket_{};
 };
 } // namespace ems_m3b
+
+#endif // EMS_M3B_FENCED_DRIVER

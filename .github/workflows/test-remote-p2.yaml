@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: [host, stock]
+        build: [host, candidate, stock]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,9 +28,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Pin exact ESPHome and patch isolated host and candidate compile
+      - name: Patch only isolated host and candidate builds
+        if: matrix.build != 'stock'
+        run: python pv_inverter/optional/remote_transport_bench/m1c/patch_m1c.py .api-upstream
+      - name: Install exact ESPHome source (stock remains unpatched)
         run: |
-          python pv_inverter/optional/remote_transport_bench/m1c/patch_m1c.py .api-upstream
           python -m pip install -e .api-upstream
           python -m esphome version
       - name: Verify mirrored guard headers, stage dummy transport only on host
@@ -57,6 +59,9 @@ jobs:
             pv_inverter/optional/remote_transport_bench/m1e/.esphome/build-host/.pioenvs/m1e-api-pty/program
           python pv_inverter/optional/remote_transport_bench/m1e/test_native_api.py \
             pv_inverter/optional/remote_transport_bench/m1e/.esphome/build-host/.pioenvs/m1e-api-pty/program --zero
-      - name: Full locked ESP32 candidate compile, no upload
-        if: matrix.build == 'stock'
+      - name: Full locked patched ESP32 candidate compile, no upload
+        if: matrix.build == 'candidate'
         run: python -m esphome compile .github/fixtures/deye_remote_candidate_compile.yaml
+      - name: Full unmodified ESPHome ESP32 observation compile, no upload
+        if: matrix.build == 'stock'
+        run: python -m esphome compile .github/fixtures/deye_remote_observation_compile.yaml
