@@ -77,10 +77,15 @@ class Guard {
     return true;
   }
 
-  Ticket issue(Time now, const Context &c) {
+  // Normally the current observation also bounds the ticket. An explicit
+  // zero-only commissioning caller may choose a separate immutable maximum
+  // transaction deadline, while every guard event still requires c.fresh().
+  Ticket issue(Time now, const Context &c, Time commissioning_until=0) {
     if (!tick(now,c) || (state_!=State::Native && state_!=State::Active))
       return {};
-    if (!c.fresh(now)) return {};
+    if (!c.fresh(now) || (commissioning_until &&
+        (commissioning_until<=now || commissioning_until-now>12000))) return {};
+    const Time bound=commissioning_until?commissioning_until:c.observations_until;
     const bool renewing=state_==State::Active;
     if (renewing) {
       // F7A intentionally holds one already-authorized revision scope.
@@ -99,7 +104,7 @@ class Guard {
       fault(); return {};
     }
     ticket_={boot_,++challenge_,scope_,
-             c.policy_until<c.observations_until ? c.policy_until : c.observations_until};
+             c.policy_until<bound ? c.policy_until : bound};
     state_=State::Challenged;
     return ticket_;
   }

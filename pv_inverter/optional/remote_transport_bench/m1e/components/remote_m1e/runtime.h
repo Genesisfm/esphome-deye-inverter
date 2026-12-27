@@ -124,12 +124,10 @@ class Runtime final : public esphome::Component {
         candidate_->phase()!=P::Locked || !p2_transport_ready()) {
       p2_arm_reason_="PROVIDER_OR_TRANSPORT_NOT_READY";return false;
     }
+    // Read-only preflight requires clean transport and explicit HMI action.
+    // Source/limits are validated atomically before ARM, not at the instant
+    // these three non-actuating reads are queued.
     const auto t=esphome::millis_64();const auto n=p2_inputs_();
-    const auto w=p2_.source_window(n.wall,t,n.heartbeat);
-    if (!w || !native_ok(n) || !pack_ok(*w,true) ||
-        !ems_p2::baseline_in_bounds(*w) || !p2_.stable_baseline(*w)) {
-      p2_arm_reason_="PREFLIGHT_WAIT_FOR_STABLE_NATIVE_BASELINE";return false;
-    }
     if(!p2_preflight_.begin(t,n.bus[0])) return false;
     p2_arm_reason_="PREFLIGHT_READING";return true;
   }
@@ -138,39 +136,43 @@ class Runtime final : public esphome::Component {
     if(p2_preflight_.active){p2_preflight_.stop();p2_arm_reason_=reason;}
   }
   bool p2_preflight_done() {
-    return !p2_preflight_.active || (p2_inputs_ &&
-      p2_preflight_.ready(esphome::millis_64(),p2_inputs_().remote));
-  }
-  void p2_finish_preflight() {
-    if(!p2_preflight_.active) return;
-    if(!p2_inputs_ || !p2_preflight_.ready(esphome::millis_64(),p2_inputs_().remote)) {
-      p2_preflight_fail("PREFLIGHT_TIMEOUT_OR_UNCORRELATED");return;
-    }
-    p2_preflight_.stop();p2_arm();
-  }
-  void p2_arm() {
     using P=ems_m3b::Phase;
-    if (p2_armed_ || p2_cancelled_) {p2_arm_reason_="ALREADY_ARMED_OR_CANCELLED_ON_THIS_BOOT";return;}
-    if (!candidate_ || !candidate_->available() || !p2_inputs_ ||
-        candidate_->phase()!=P::Locked || !p2_transport_ready()) {
-      p2_arm_reason_="PROVIDER_OR_TRANSPORT_NOT_READY";return;
+    if(!p2_preflight_.active) return true;
+    const auto t=esphome::millis_64();
+    if(t<p2_preflight_.started || t-p2_preflight_.started>=ems_p2::NativePreflight::timeout_ms) {
+      p2_preflight_fail(p2_preflight_.mask==7?"PREFLIGHT_SOURCE_OR_LIMIT_TIMEOUT":
+                                              "PREFLIGHT_TIMEOUT_OR_UNCORRELATED");
+      return true;
     }
-    const auto t=esphome::millis_64();const auto n=p2_inputs_();
-    const auto w=p2_.source_window(n.wall,t,n.heartbeat);
-    // Operator presses only after seeing normal HMI TOU and clearing the
-    // supervised test area. This is an attestation, not automatic HMI proof.
-    if (!w) {p2_arm_reason_="WAIT_FOR_CURRENT_JK_P1_FRAME";return;}
-    if (!native_ok(n) || !pack_ok(*w,true)) {p2_arm_reason_="NATIVE_BMS_P1_OR_CAP_NOT_READY";return;}
-    if (!ems_p2::baseline_in_bounds(*w)) {p2_arm_reason_="P2_BASELINE_CURRENT_OR_P1_OUT_OF_BOUNDS";return;}
-    if (!p2_.stable_baseline(*w)) {p2_arm_reason_="WAIT_FOR_TWO_STABLE_JK_REPORTS";return;}
-    if (!fresh_word(n,0,t) || n.remote[0]!=0) {p2_arm_reason_="READ_1100_NATIVE_FIRST";return;}
-    if (!fresh_word(n,3,t) || n.remote[9]!=2) {p2_arm_reason_="READ_1105_POWER_MODE_FIRST";return;}
-    if (!fresh_word(n,6,t) || !n.remote[18] || n.remote[18]>1000) {p2_arm_reason_="READ_1110_SOC_FIRST";return;}
+    if(p2_armed_ || p2_cancelled_ || !candidate_ || !candidate_->available() ||
+       !p2_inputs_ || candidate_->phase()!=P::Locked || !p2_transport_ready()) {
+      p2_preflight_fail("PROVIDER_OR_TRANSPORT_NOT_READY");return true;
+    }
+    const auto n=p2_inputs_();
+    if(!p2_preflight_.ready(t,n.remote)) return false;
+    // The same three correlated reads stay valid for the original 10 s
+    // preflight. Arm once, in this very event-loop evaluation, only with
+    // the current coherent source and complete local safety context.
+    if(!fresh_word(n,0,t) || n.remote[0]!=0) {p2_preflight_fail("READ_1100_NATIVE_FIRST");return true;}
+    if(!fresh_word(n,3,t) || n.remote[9]!=2) {p2_preflight_fail("READ_1105_POWER_MODE_FIRST");return true;}
+    if(!fresh_word(n,6,t) || !n.remote[18] || n.remote[18]>1000) {p2_preflight_fail("READ_1110_SOC_FIRST");return true;}
+    const auto w=p2_.qualified_window(n.wall,t,n.heartbeat,true,true);
+    if(!w || !native_ok(n) || !p2_.stable_baseline(*w)) {
+      p2_arm_reason_="PREFLIGHT_WAIT_FOR_FULL_CURRENT_BASELINE";return false;
+    }
     const Id session=(Id(esp_random())<<32)|Id(esp_random());
-    if (!session) return;
+    if(!session) {p2_preflight_fail("PREFLIGHT_SESSION_UNAVAILABLE");return true;}
+    if(!p2_preflight_.consume(t,n.remote,true)) return false;
     p2_scope_={boot_,1,session,{}};
     p2_soc_=uint16_t(n.remote[18]);
-    p2_armed_=true; p2_arm_at_=t; p2_expiry_=t+240000;p2_arm_reason_="ARMED";
+    p2_armed_=true;p2_arm_at_=t;p2_expiry_=t+240000;p2_arm_reason_="ARMED";
+    return true;
+  }
+  void p2_finish_preflight() {
+    // wait_until may time out. Never consume a completed batch on a source
+    // handover before the bounded condition has had a chance to arm.
+    if(p2_preflight_.active) p2_preflight_fail(p2_preflight_.mask==7?
+      "PREFLIGHT_SOURCE_OR_LIMIT_TIMEOUT":"PREFLIGHT_TIMEOUT_OR_UNCORRELATED");
   }
   void p2_confirm_native() {
     using P=ems_m3b::Phase;
@@ -181,8 +183,8 @@ class Runtime final : public esphome::Component {
         !candidate_->zero_effect_seen() || !candidate_->expiry_probe_read_at() ||
         candidate_->expiry_probe_mode()!=0) return;
     const auto t=esphome::millis_64();
-    const auto n=p2_inputs_();const auto w=p2_.source_window(n.wall,t,n.heartbeat);
-    if (t>=p2_expiry_ || !w || !native_ok(n) || !pack_ok(*w,false) ||
+    const auto n=p2_inputs_();const auto w=p2_.qualified_window(n.wall,t,n.heartbeat,false,false);
+    if (t>=p2_expiry_ || !w || !native_ok(n) ||
         !fresh_word(n,0,t) || n.remote[0]!=0 ||
         n.remote[1]-1+1000<candidate_->expiry_probe_read_at()) return;
     p2_native_at_=t;
@@ -314,8 +316,8 @@ class Runtime final : public esphome::Component {
     o["last_row_count"]=p2_row_count_;
     o["last_bad_row"]=p2_bad_row_;
     o["snapshot_complete_current"]=p2_.complete(wall,now,heartbeat);
-    const auto entry=p2_.entry_window(wall,now,heartbeat,false);
-    o["source_handover"]=entry && !entry->current;
+    // Informational ordering/clock state; not a new authorization flag.
+    o["source_handover"]=p2_.pending() || (p2_.present() && heartbeat!=p2_.frame().token);
     // Diagnostic-only upper bound. Never grants a driver ticket.
     if(auto window=p2_.source_window(wall,now,heartbeat))
       o["source_window_until_ms"]=std::to_string(window->valid_until_ms);
@@ -595,21 +597,23 @@ class Runtime final : public esphome::Component {
       if(std::string_view(scenario)=="prewire" && !host_p2_queue_gap_injected_ &&
          candidate_ && candidate_->host_entry_queued_not_sent()) {
         host_p2_token_=std::string(32,'b');host_p2_queue_gap_injected_=true;
+        host_p2_short_until_=t+450; // immutable test-only shortened observation
       }
-      // The physical clock/packet and token ordering is exercised over the
-      // host's real native API. Only the unrelated hardware inputs are dummy.
+      // The real packet decoder and production qualification are shared.
+      // Only unrelated hardware inputs and precise deadline injection are dummy.
       const auto wall=int64_t(std::time(nullptr));
-      const auto w=p==P::Entry?p2_.entry_window(wall,t,host_p2_token_,true):
-                               p2_.source_window(wall,t,host_p2_token_);
-      if(!w || !ems_p2::pack_values_ok(w->frame,true) ||
-         (p==P::Entry && !ems_p2::baseline_values(w->frame))) {
+      const auto w=p2_.qualified_window(wall,t,host_p2_token_,p!=P::ExpiryObservation,
+                                        p==P::Locked || p==P::Entry);
+      if(!w) {
         ems_m3b::Evidence invalid{};invalid.provider_reason="P2_SOURCE_OR_PACK_INVALID";
         return invalid;
       }
       e.context.observations_until=std::min(e.context.observations_until,w->valid_until_ms);
-      e.observation_current=w->current;e.source_handover=p==P::Entry && !w->current;
-      e.provider_reason=e.source_handover?"P2_SOURCE_HANDOVER_NO_NEW_WRITES":"P2_CURRENT";
-      e.completion_ms=300; // isolated host RTU timeout; not a physical bound
+      if(host_p2_short_until_ && w->frame.token!=std::string(32,'b'))
+        e.context.observations_until=std::min(e.context.observations_until,host_p2_short_until_);
+      e.observation_current=w->current && !p2_.pending();e.trial_transport_ready=true;
+      e.provider_reason="P2_CURRENT";
+      e.completion_ms=600; // conservative isolated host reserve, not a physical bound
     }
     // Explicit synthetic event, delayed after raw observation. Never built into ESP32.
     if(t>candidate_phase_at_+150){
@@ -652,6 +656,7 @@ class Runtime final : public esphome::Component {
   ems_m3b::Phase candidate_last_phase_{ems_m3b::Phase::Locked};
   Time candidate_phase_at_{}, candidate_expiry_until_{};
   bool host_p2_queue_gap_injected_{};
+  Time host_p2_short_until_{};
 #endif
   #ifdef EMS_M3B_FENCED_DRIVER
   std::unique_ptr<ems_m3b::Driver> candidate_;
@@ -687,9 +692,6 @@ class Runtime final : public esphome::Component {
   static bool near_zero(const ems_p2::SourceWindow &w) {
     return std::abs(w.frame.rows[0].value)<=0.5 && std::abs(w.frame.rows[12].value)<=0.5;
   }
-  static bool pack_ok(const ems_p2::SourceWindow &w,bool admission) {
-    return ems_p2::pack_values_ok(w.frame,admission);
-  }
   ems_m3b::Evidence p2_sample() {
     using P=ems_m3b::Phase;using O=ems_m3b::Evidence::Observation;
     ems_m3b::Evidence e{};
@@ -699,13 +701,11 @@ class Runtime final : public esphome::Component {
     const auto n=p2_inputs_();const auto phase=candidate_->phase();
     const bool passive=phase==P::ExpiryObservation;
     const bool remote_raw=n.remote[1] && n.remote[0]==1;
-    const auto w=passive?p2_.passive_window(n.wall,t,n.heartbeat):
-                 phase==P::Entry?p2_.entry_window(n.wall,t,n.heartbeat,!remote_raw):
-                                 p2_.source_window(n.wall,t,n.heartbeat);
+    const auto w=p2_.qualified_window(n.wall,t,n.heartbeat,!passive,
+                         phase==P::Locked || (phase==P::Entry && !remote_raw));
     p2_sample_reason_="P2_NATIVE_OR_JK_P1_EVIDENCE_NOT_READY";
-    if(!w) {p2_sample_reason_="P2_SOURCE_WINDOW_NOT_CURRENT";return e;}
+    if(!w) {p2_sample_reason_="P2_SOURCE_OR_PACK_P1_NOT_QUALIFIED";return e;}
     if(!native_ok(n)) {p2_sample_reason_="P2_NATIVE_EVIDENCE_INVALID";return e;}
-    if(!pack_ok(*w,!passive)) {p2_sample_reason_="P2_PACK_OR_P1_LIMIT";return e;}
     if(!p2_transport_ready()) {p2_sample_reason_="P2_TRANSPORT_NOT_READY";return e;}
     const bool baseline=phase==P::Locked || phase==P::Entry;
     if(phase==P::Locked) {
@@ -717,11 +717,6 @@ class Runtime final : public esphome::Component {
       if(!fresh_word(n,6,t) || n.remote[18]!=p2_soc_) return e;
       p2_sample_reason_="P2_BASELINE_NOT_STABLE";
       if(!p2_.stable_baseline(*w)) return e;
-    }
-    // Recheck the approved test bounds until activation is observed. Do not
-    // require the original discharge to remain after the zero command.
-    if(phase==P::Entry && !remote_raw && !ems_p2::baseline_values(w->frame)) {
-      p2_sample_reason_="P2_ENTRY_BASELINE_OUT_OF_BOUNDS";return e;
     }
     const bool native_after=passive && p2_native_at_ &&
       candidate_->expiry_probe_read_at() && candidate_->expiry_probe_mode()==0 &&
@@ -739,10 +734,12 @@ class Runtime final : public esphome::Component {
     e.limits={std::max(0.0,headroom)*200,std::min({n.ccl,n.cap108,n.cap128}),p2_soc_/10.0};
     e.watchdog=60;e.completion_ms=hub_->p2_trial_completion_ms();
     e.expiry_observe_until=p2_expiry_;e.zero_trial_authorized=true;
-    e.trial_transport_ready=true;e.observation_current=w->current;
-    e.source_handover=phase==P::Entry && !w->current;
+    e.trial_transport_ready=true;
+    // A queued future packet can never prove a physical measurement;
+    // wait for its accepted UTC report before the observable success.
+    e.observation_current=w->current && !p2_.pending();
     e.bounded_request=p2_bound_;
-    if(passive && w->current) {
+    if(passive && e.observation_current) {
       // Both independent JK report times must be later than the final raw
       // read, not simply the arrival time of a repeated HA snapshot.
       const auto age=uint64_t(std::ceil(std::max(w->age_s[0],w->age_s[12])*1000))+1000;
@@ -753,8 +750,7 @@ class Runtime final : public esphome::Component {
         e.observation=O::ExpiryNative;e.observed_at=p2_native_at_;e.observed_request=p2_bound_;
       }
     }
-    p2_sample_reason_=e.source_handover?"P2_SOURCE_HANDOVER_NO_NEW_WRITES":
-                                        "P2_EVIDENCE_VALID_TICKET_NOT_ADMITTED";
+    p2_sample_reason_="P2_EVIDENCE_VALID_TICKET_NOT_ADMITTED";
     return e;
   }
 #endif
