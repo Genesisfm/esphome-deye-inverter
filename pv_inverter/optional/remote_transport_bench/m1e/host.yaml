@@ -62,6 +62,12 @@ remote_m1e:
 
   compile_candidate: true
   local_evidence: !lambda |-
+    if (detailed) {
+      const auto clock = id(esptime).now();
+      id(ems_remote_receiver).append_p2(root, clock.is_valid() ? int64_t(clock.timestamp) : 0,
+                                      id(ems_remote_receiver).host_p2_heartbeat(), true);
+      return;
+    }
     const auto &raw = id(ems_modbus_remote_words);
     // Test the production monitor through actual dummy wire responses.
     root["remote_mode_seen"] = raw[1] != 0;

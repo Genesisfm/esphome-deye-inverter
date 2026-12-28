@@ -76,7 +76,7 @@ capture cannot renew the observation. The existing diagnostic limits (12 s
 packet, 30 s numerical/frame ages) only determine observation availability;
 they are NOT a safe physical watchdog or reaction budget. Binary values are
 observations alongside the corresponding fresh frame, not separate heartbeats.
-The ESP status reports all values/ages and a separate completeness flag;
+The compact ESP status reports a completeness flag and source window; the separate read-only `ems_remote_p2_diagnostics` reports all 27 values/ages. Each response is measured before serialization and limited to 4096 bytes; oversized output produces an explicit rejection, never partial JSON;
 no authority, driver provider, or positive write is installed.
 
 Installation preparation (read-only):
@@ -88,9 +88,9 @@ Installation preparation (read-only):
   compile_candidate off on the actual device; do not install patched
   firmware or start a physical trial merely because the status is complete.
 - Call existing ems_remote_status twice on successive heartbeats. Require
-  p2_observations.received=true, snapshot_complete_current=true, actual
-  pack currents/P1/temperatures, source ages advancing correctly, and both
-  hardware_control and authority_verified=false. If missing, inspect exact
+  p2_observations.received=true, snapshot_complete_current=true and both
+  hardware_control and authority_verified=false. Use ems_remote_p2_diagnostics
+  for actual pack currents/P1/temperatures and source ages advancing correctly. If missing, inspect exact
   source role and source report timestamp; do not invent values or extend age.
   Compare current values against HA independently. No forced outages.
 

@@ -8,6 +8,13 @@ api:
         - api.respond:
             data: !lambda |-
               id(ems_remote_receiver).status(root);
+    # Full JK/P1 rows are diagnostic-only, separate from the control status.
+    - action: ems_remote_p2_diagnostics
+      supports_response: only
+      then:
+        - api.respond:
+            data: !lambda |-
+              id(ems_remote_receiver).p2_diagnostics(root);
     - action: ems_remote_prepare
       supports_response: only
       variables:

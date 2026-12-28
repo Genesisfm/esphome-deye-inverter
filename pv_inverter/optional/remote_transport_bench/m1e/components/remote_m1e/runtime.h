@@ -97,7 +97,7 @@ using P2NativeInputs=ems_p2::NativeInputs;
 class Runtime final : public esphome::Component {
  public:
   void set_hub(Hub *hub){ hub_=hub; }
-  void set_local_evidence(std::function<void(JsonObject)> cb){ local_evidence_=std::move(cb); }
+  void set_local_evidence(std::function<void(JsonObject,bool)> cb){ local_evidence_=std::move(cb); }
 #ifdef USE_HOST
   // Isolated native API/PTY integration uses the same packet decoder and
   // source selector as ESP32. No test heartbeat setter on a physical build.
@@ -306,7 +306,7 @@ class Runtime final : public esphome::Component {
   std::optional<ems_p2::SourceWindow> p2_source_window(int64_t wall,const std::string &heartbeat) const {
     return p2_.source_window(wall,esphome::millis_64(),heartbeat);
   }
-  void append_p2(JsonObject root,int64_t wall,const std::string &heartbeat) {
+  void append_p2(JsonObject root,int64_t wall,const std::string &heartbeat,bool detailed=false) {
     auto o=root["p2_observations"].to<JsonObject>();
     const auto now=esphome::millis_64();
     o["source"]="HA_EXISTING_HEARTBEAT_TRIGGER";
@@ -331,6 +331,7 @@ class Runtime final : public esphome::Component {
       o["source_window_until_ms"]=std::to_string(window->valid_until_ms);
     if(!p2_.present()) return;
     o["captured_epoch_s"]=p2_.frame().captured;
+    if(!detailed) return;
     auto rows=o["rows"].to<JsonObject>();
     for(size_t i=0;i<ems_p2::roles.size();++i) {
       const auto &role=ems_p2::roles[i]; const auto &s=p2_.frame().rows[i];
@@ -342,12 +343,41 @@ class Runtime final : public esphome::Component {
       row["source_valid"]=age>=0 && (role.kind==2 || age<30);
     }
   }
+  // Keep the control response below the native API response boundary, even
+  // if future diagnostic fields are added. Never return partial JSON/evidence.
+  void bound_status(JsonObject root) {
+    if (measureJson(root) <= 4096) return;
+    root.clear();
+    root["version"]=1;
+    root["accepted"]=false;
+    root["reason"]="STATUS_SIZE_LIMIT";
+    root["boot"]=std::to_string(boot_);
+    root["live_authorized"]=false;
+    root["physical_native_verified"]=false;
+    root["physical_effect_verified"]=false;
+  }
   void status(JsonObject root) {
     reply(root,true,"STATUS");
     if (local_evidence_) {
       auto local=root["local_observations"].to<JsonObject>();
-      local_evidence_(local);
+      local_evidence_(local,false);
     }
+    bound_status(root);
+  }
+  void p2_diagnostics(JsonObject root) {
+    root["version"]=1;
+    root["accepted"]=true;
+    root["reason"]="P2_DIAGNOSTICS";
+    root["boot"]=std::to_string(boot_);
+    root["receiver_now_ms"]=std::to_string(esphome::millis_64());
+    root["live_authorized"]=false;
+    root["physical_native_verified"]=false;
+    root["physical_effect_verified"]=false;
+    if (local_evidence_) {
+      auto local=root["local_observations"].to<JsonObject>();
+      local_evidence_(local,true);
+    }
+    bound_status(root);
   }
   template<class S,class V> void prepare(JsonObject root,const S &owner,const S &gen,
                                        const S &session,const V &revisions,bool zero=false) {
@@ -829,7 +859,7 @@ class Runtime final : public esphome::Component {
   const char *p2_reason_{"NEVER_RECEIVED"};
   Hub *hub_{nullptr};
   Id boot_{};
-  std::function<void(JsonObject)> local_evidence_;
+  std::function<void(JsonObject,bool)> local_evidence_;
 #ifdef USE_HOST
   Source source_{};
   std::string host_p2_token_=std::string(32,'a');
