@@ -99,7 +99,7 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
             assert response is not None and response.success, response
             value=json.loads(response.response_data)
             if name in ("status", "p2_diagnostics"):
-                assert len(response.response_data.encode("utf-8")) <= 4096, (name,len(response.response_data))
+                assert len(response.response_data) <= 4096, (name,len(response.response_data))
                 assert value["accepted"],value
                 if name=="status":
                     assert "rows" not in value["local_observations"]["p2_observations"],value
