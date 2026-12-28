@@ -29,7 +29,7 @@ async def to_code(config):
     hub = await cg.get_variable(config["hub_id"])
     cg.add(var.set_hub(hub))
     if "local_evidence" in config:
-        callback = await cg.process_lambda(config["local_evidence"], [(cg.JsonObject, "root")], return_type=cg.void)
+        callback = await cg.process_lambda(config["local_evidence"], [(cg.JsonObject, "root"), (cg.bool_, "detailed")], return_type=cg.void)
         cg.add(var.set_local_evidence(callback))
 
     if "p2_native_inputs" in config:

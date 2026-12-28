@@ -7,6 +7,12 @@ remote_m1e:
   id: ems_remote_receiver
   hub_id: modbus_1
   local_evidence: !lambda |-
+    if (detailed) {
+      const auto time = id(esptime).now();
+      id(ems_remote_receiver).append_p2(root, time.is_valid() ? int64_t(time.timestamp) : 0,
+                                      id(ems_watchdog_last_token), true);
+      return;
+    }
     // Existing #264 diagnostic flags expire in their own loops. These ages
     // are observations only; no boolean here authorizes a remote write.
     const uint32_t now = millis();

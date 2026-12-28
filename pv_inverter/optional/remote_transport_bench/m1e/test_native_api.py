@@ -93,11 +93,19 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
     try:
         _,services=await client.list_entities_services()
         names={s.name:s for s in services}
-        assert {"ems_remote_status","ems_remote_prepare","ems_remote_submit","ems_remote_revoke"} <= names.keys(), names
+        assert {"ems_remote_status","ems_remote_p2_diagnostics","ems_remote_prepare","ems_remote_submit","ems_remote_revoke"} <= names.keys(), names
         async def call(name,data=None):
             response=await client.execute_service(names["ems_remote_"+name],data or {},return_response=True,timeout=3)
             assert response is not None and response.success, response
             value=json.loads(response.response_data)
+            if name in ("status", "p2_diagnostics"):
+                assert len(response.response_data) <= 4096, (name,len(response.response_data))
+                assert value["accepted"],value
+                if name=="status":
+                    assert "rows" not in value["local_observations"]["p2_observations"],value
+                else:
+                    assert "p2_arm" not in value and "last_accepted" not in value,value
+                    assert set(value["local_observations"])=={"p2_observations"},value
             assert value["live_authorized"] is False and value["physical_effect_verified"] is False, value
             return value
         status=await call("status")
@@ -156,7 +164,11 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
                 await asyncio.sleep(.04)
             assert observed["received"] and observed["last_reason"]=="ACCEPTED",observed
             assert observed["snapshot_complete_current"],observed
-            assert len(observed["rows"])==27 and observed["rows"]["pack1_current"]["value"]==.125,observed
+            detailed=(await call("p2_diagnostics"))["local_observations"]["p2_observations"]
+            assert detailed["snapshot_complete_current"],detailed
+            assert len(detailed["rows"])==27 and detailed["rows"]["pack1_current"]["value"]==.125,detailed
+            assert "rows" not in observed,observed
+            print("P2 COMPACT STATUS + SEPARATE 27-ROW DIAGNOSTICS PASS")
             client.send_home_assistant_state("sensor.ems_p2_observation","packet","bad-packet")
             for _ in range(30):
                 observed=(await call("status"))["local_observations"]["p2_observations"]
