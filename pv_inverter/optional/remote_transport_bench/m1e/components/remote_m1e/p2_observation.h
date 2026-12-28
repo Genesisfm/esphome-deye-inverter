@@ -12,7 +12,7 @@ namespace ems_p2 {
 // to this batch, and the passive monitor must have a new matching FC03 word.
 struct NativePreflight {
   static constexpr uint64_t timeout_ms=10000;
-  bool begun{},active{};
+  bool begun{},active{},consumed{};
   uint64_t started{},request_floor{};
   uint8_t mask{};
   std::array<uint16_t,3> values{};
@@ -38,10 +38,49 @@ struct NativePreflight {
   // waits inside the original read-only batch. No new reads or time budget.
   bool consume(uint64_t now,const std::array<uint64_t,24> &words,bool qualified) {
     if(!qualified || !ready(now,words)) return false;
-    stop();return true;
+    consumed=true;stop();return true;
+  }
+  // Reset only a completed, failed read-only batch after all three
+  // callbacks. The caller must independently rule out any arm/ticket/write.
+  bool reset_completed(bool permitted) {
+    if(!permitted || !begun || active || consumed || mask!=7) return false;
+    *this={};return true;
   }
   void stop(){active=false;}
 };
+// Same native input checks for read-only readiness, arm and all phases.
+// Return a specific reason without any side effect or new Modbus request.
+struct NativeInputs {
+  int64_t wall{};
+  std::string heartbeat;
+  int64_t heartbeat_age{-1},ccl_age{-1},dcl_age{-1},age108{-1},age109{-1},age128{-1},age552{-1};
+  double ccl{},dcl{},cap108{},cap109{},cap128{};
+  uint16_t relay{};
+  std::array<uint64_t,24> remote{};
+  std::array<uint64_t,24> bus{};
+};
+inline const char *native_gate_reason(const NativeInputs &n) {
+  const auto fresh=[](int64_t a,int64_t max){return a>=0 && a<max;};
+  const auto positive=[](double v){return std::isfinite(v) && v>0;};
+  if(!fresh(n.heartbeat_age,15000)) return "HEARTBEAT_STALE";
+  if(!fresh(n.ccl_age,30000)) return "CCL_STALE";
+  if(!fresh(n.dcl_age,30000)) return "DCL_STALE";
+  if(!fresh(n.age108,30000)) return "CAP108_STALE";
+  if(!fresh(n.age109,30000)) return "CAP109_STALE";
+  if(!fresh(n.age128,30000)) return "CAP128_STALE";
+  if(!fresh(n.age552,30000)) return "RELAY_STALE";
+  if(!(n.relay&4)) return "RELAY_NOT_READY";
+  if(!positive(n.ccl)) return "CCL_NOT_POSITIVE";
+  if(!positive(n.dcl)) return "DCL_NOT_POSITIVE";
+  if(!positive(n.cap108)) return "CAP108_NOT_POSITIVE";
+  if(!positive(n.cap109)) return "CAP109_NOT_POSITIVE";
+  if(!positive(n.cap128)) return "CAP128_NOT_POSITIVE";
+  if(!n.bus[8]) return "MODBUS_NO_SAMPLES";
+  if(n.bus[2]) return "MODBUS_UNPAIRED";
+  if(n.bus[3]) return "MODBUS_EXCEPTION";
+  if(n.bus[4]) return "MODBUS_MISMATCH";
+  return nullptr;
+}
 struct Role { const char *name; const char *unit; double min,max; int kind; };
 inline constexpr std::array<Role,27> roles{{
   {"pack1_current","A",-400,400.0,0},
