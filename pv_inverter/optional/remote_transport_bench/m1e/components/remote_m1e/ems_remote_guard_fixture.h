@@ -80,11 +80,17 @@ class Guard {
   // Normally the current observation also bounds the ticket. An explicit
   // zero-only commissioning caller may choose a separate immutable maximum
   // transaction deadline, while every guard event still requires c.fresh().
-  Ticket issue(Time now, const Context &c, Time commissioning_until=0) {
+  Ticket issue(Time now, const Context &c, Time commissioning_until=0,
+               bool physical_zero_entry=false) {
     if (!tick(now,c) || (state_!=State::Native && state_!=State::Active))
       return {};
-    if (!c.fresh(now) || (commissioning_until &&
-        (commissioning_until<=now || commissioning_until-now>12000))) return {};
+    // The caller supplies the bounded physical entry deadline, never a
+    // refreshed ticket. The explicit physical commissioning path is only
+    // eligible from Native, never renewal. All other callers keep 12 s.
+    const Time max_commissioning_ms=physical_zero_entry?240000:12000;
+    if (!c.fresh(now) || (physical_zero_entry &&
+        (!commissioning_until || state_!=State::Native)) || (commissioning_until &&
+        (commissioning_until<=now || commissioning_until-now>max_commissioning_ms))) return {};
     const Time bound=commissioning_until?commissioning_until:c.observations_until;
     const bool renewing=state_==State::Active;
     if (renewing) {

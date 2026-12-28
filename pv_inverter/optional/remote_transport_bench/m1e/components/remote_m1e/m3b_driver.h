@@ -236,17 +236,24 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     // Never use prepare as automatic recovery from an uncertain/faulted trial.
     if (zero && guard_.state()==State::BootLocked &&
         (!v.context.fresh(t) || !guard_.confirm_native(t,v.context,true))) return {};
-    // The existing maximum source life is 12 s. Keep an immutable ticket
-    // of at most that duration, also bounded by original arm/policy expiry.
-    // Do not tie its deadline to the *remaining* life of one old packet.
-    // All admission and wire guards still check the real current source.
+    // Source freshness and the full entry transaction are different clocks.
+    // Physical P2a uses one immutable entry deadline from the already-fixed
+    // passive endpoint. The original 30 s operator arm is still enforced at
+    // prepare and submit by Runtime. Nonphysical and normal routes retain
+    // their previous ticket budget. No new or extended ticket after submit.
     Time commissioning_until=0;
+    const bool physical_entry=zero && physical_zero_ && v.trial_transport_ready;
     if(zero && v.trial_transport_ready) {
-      if(t>std::numeric_limits<Time>::max()-12000) return {};
-      commissioning_until=std::min(v.context.policy_until,t+12000);
+      if(physical_entry)
+        commissioning_until=std::min(v.context.policy_until,
+                                      physical_entry_until(v.expiry_observe_until,v.watchdog,v.completion_ms));
+      else {
+        if(t>std::numeric_limits<Time>::max()-12000) return {};
+        commissioning_until=std::min(v.context.policy_until,t+12000);
+      }
       if(!v.context.fresh(t) || !request_fits(v,t,commissioning_until,0)) return {};
     }
-    auto ticket=guard_.issue(t,v.context,v.limits,commissioning_until);
+    auto ticket=guard_.issue(t,v.context,v.limits,commissioning_until,physical_entry);
 #ifndef USE_HOST
     if (ticket.valid() && zero) {
       if (v.expiry_observe_until<=ticket.deadline ||

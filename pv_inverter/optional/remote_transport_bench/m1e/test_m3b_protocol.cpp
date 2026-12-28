@@ -14,6 +14,15 @@ static void ack(Sequence &s,uint16_t reg,uint16_t value,bool write,bool countdow
 }
 static void pair(Sequence &s,uint16_t reg,uint16_t value){ack(s,reg,value,true);ack(s,reg,value,false);}
 int main() {
+  // Real P2a: 240 s passive window, 60 s candidate watchdog and 3 s
+  // configured per-frame reserve -> 105 s entry window from ARM. No
+  // dependency on packet age, no grace at the fixed endpoint.
+  assert(physical_entry_until(1240000,60,3000)==1105000);
+  assert(physical_entry_until(1240000,60,5000)==1103000);
+  assert(!physical_entry_until(135000,60,3000));
+  assert(!physical_entry_until(1240000,0,3000));
+  assert(!physical_entry_until(1240000,60,0));
+  assert(!physical_entry_until(1240000,60,UINT64_MAX));
   // A completing P2 frame is not required to reserve another transaction.
   // Same immutable deadline, no grace at/after expiry, no missing bound.
   assert(zero_entry_completion_window(990,1000,1200));

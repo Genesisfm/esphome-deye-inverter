@@ -207,14 +207,20 @@ class Runtime final : public esphome::Component {
     boot_=(Id(random())<<32)|Id(random());
     if (!boot_) return;
     source_.hub=hub_;
-    if (!hub_->enable_bench_response_fence(1200)) return;
+    // Slow and missing-reply scenarios use the deployed default-like
+    // serial timing, not the fast isolated fixture's 300/30 ms settings.
+    const char *test_timing=std::getenv("EMS_P2_EXPIRY_CASE");
+    const bool slow_test=test_timing &&
+      (std::string_view(test_timing)=="physical_slow" || std::string_view(test_timing)=="physical_timeout");
+    if(slow_test) {hub_->set_send_wait_time(2000);hub_->set_turnaround_time(600);}
+    if (!hub_->enable_bench_response_fence(slow_test?2000:1200)) return;
     source_.epoch=hub_->bench_fault_epoch();
     auto &v=source_.view;const auto t=esphome::millis_64();
     v.context.scope={9,1,41,{1,2,3,4,5}};
     v.context.authorized=v.context.checks_ok=v.context.local_ok=v.context.owner_clear=true;
     v.context.native_baseline=v.context.transport_drained=true;v.context.mode=Mode::Native;
     // All times/caps here are dummy PTY settings, not Deye policy.
-    v.context.policy_until=v.context.observations_until=v.safe_until=t+60000;
+    v.context.policy_until=v.context.observations_until=v.safe_until=t+(slow_test?180000:60000);
     v.limits={900,20,90};v.timing_proven=v.correlation_proven=true;v.bounded_completion_ms=50;
 #ifdef EMS_M3B_FENCED_DRIVER
     // Isolated host only. Dummy PTY, synthetic bounds and physical events.
@@ -440,8 +446,11 @@ class Runtime final : public esphome::Component {
       return reply(root,false,"UNVERIFIED_PROTOCOL_OR_SAFETY");
     // The local provider must already bind the exact durable owner request.
     // Unlike the dummy path, never seed provider evidence from the API.
-    if (p2_cancelled_ || uint32_t(soc_milli_pct)!=uint32_t(p2_soc_)*100 ||
-        !candidate_->submit_zero(e)) return reply(root,false,"NOT_ADMITTED");
+    // The operator's one-shot ARM is only for admission, not for the
+    // duration of the already accepted multiframe transaction.
+    const auto now=esphome::millis_64();
+    if (!p2_armed_ || !p2_issued_ || p2_cancelled_ || now<p2_arm_at_ || now-p2_arm_at_>=30000 ||
+        uint32_t(soc_milli_pct)!=uint32_t(p2_soc_)*100 || !candidate_->submit_zero(e)) return reply(root,false,"NOT_ADMITTED");
 #else
     return reply(root,false,"UNVERIFIED_PROTOCOL_OR_SAFETY");
 #endif
@@ -655,7 +664,7 @@ class Runtime final : public esphome::Component {
     const bool physical=expiry_case && std::string_view(expiry_case).starts_with("physical");
     if(expiry_case && (candidate_request_.sequence || physical)) {
       if(!candidate_expiry_until_) candidate_expiry_until_=t+
-          (std::string_view(expiry_case)=="verified" || physical?30000:10000);
+          (physical?240000:std::string_view(expiry_case)=="verified"?30000:10000);
       e.expiry_observe_until=candidate_expiry_until_;
     }
     if(physical) {
@@ -823,7 +832,10 @@ class Runtime final : public esphome::Component {
     e.context.transport_drained=true; // boot fence clean, no failed/retired response epoch
     e.context.mode=native_after?Mode::Native:(remote_raw?Mode::Remote:
       (n.remote[1] && n.remote[0]==0?Mode::Native:Mode::Unknown));
-    e.context.policy_until=e.safe_until=std::min(p2_expiry_,p2_arm_at_+30000);
+    // The driver derives the one immutable physical entry deadline from
+    // this fixed passive endpoint. The separate ARM window controls only
+    // prepare/submit; neither it nor sensor packet age limits the full entry.
+    e.context.policy_until=e.safe_until=p2_expiry_;
     e.context.observations_until=w->valid_until_ms;
     // Zero-only: bounds are not permission for any positive command.
     const double headroom=25-std::max({w->frame.rows[24].value,w->frame.rows[25].value,w->frame.rows[26].value});
