@@ -401,7 +401,7 @@ class Runtime final : public esphome::Component {
     if (!zero || !candidate_ || !candidate_->available())
       return reply(root,false,"UNVERIFIED_PROTOCOL_OR_SAFETY");
     const auto now=esphome::millis_64();
-    if (!p2_armed_ || p2_cancelled_ || p2_issued_ || now-p2_arm_at_>=30000 ||
+    if (!p2_armed_ || p2_cancelled_ || p2_issued_ || !ems_m3b::physical_arm_open(now,p2_arm_at_) ||
         scope.owner!=p2_scope_.owner || scope.generation!=p2_scope_.generation ||
         scope.session!=p2_scope_.session)
       return reply(root,false,p2_prepare_reason_="P2_ARM_OR_SCOPE_REQUIRED");
@@ -449,7 +449,7 @@ class Runtime final : public esphome::Component {
     // The operator's one-shot ARM is only for admission, not for the
     // duration of the already accepted multiframe transaction.
     const auto now=esphome::millis_64();
-    if (!p2_armed_ || !p2_issued_ || p2_cancelled_ || now<p2_arm_at_ || now-p2_arm_at_>=30000 ||
+    if (!p2_armed_ || !p2_issued_ || p2_cancelled_ || !ems_m3b::physical_arm_open(now,p2_arm_at_) ||
         uint32_t(soc_milli_pct)!=uint32_t(p2_soc_)*100 || !candidate_->submit_zero(e)) return reply(root,false,"NOT_ADMITTED");
 #else
     return reply(root,false,"UNVERIFIED_PROTOCOL_OR_SAFETY");
@@ -553,7 +553,7 @@ class Runtime final : public esphome::Component {
         readiness["bus_exceptions"]=std::to_string(n.bus[3]);
         readiness["bus_mismatch"]=std::to_string(n.bus[4]);
       }
-      arm["armed"]=p2_armed_ && !p2_cancelled_ && !p2_issued_ && t-p2_arm_at_<30000;
+      arm["armed"]=p2_armed_ && !p2_cancelled_ && !p2_issued_ && ems_m3b::physical_arm_open(t,p2_arm_at_);
       arm["owner"]=std::to_string(p2_scope_.owner);
       arm["generation"]=std::to_string(p2_scope_.generation);
       arm["session"]=std::to_string(p2_scope_.session);

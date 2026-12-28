@@ -280,8 +280,8 @@ int main() {
   assert(!physical.tick(106000,ctx));
   Guard physical_stale(5,true);ctx.observations_until=13000;
   assert(physical_stale.confirm_native(1000,ctx,true));
-  auto stale=physical_stale.issue(1000,ctx,106000,true);
-  assert(physical_stale.accept(1500,ctx,{stale,1}));
+  auto stale_ticket=physical_stale.issue(1000,ctx,106000,true);
+  assert(physical_stale.accept(1500,ctx,{stale_ticket,1}));
   assert(!physical_stale.tick(13000,ctx));
   std::cout<<"P2 physical long entry, unchanged source expiry and fixed endpoint PASS\n";
   std::cout<<"P2 coherent source, preflight qualification, fixed ticket and hard limits PASS\n";

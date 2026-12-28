@@ -27,6 +27,10 @@ inline std::optional<Plan> encode(double dc_goal_w,double dc_grid_budget_w,doubl
   Plan p{watchdog,uint16_t(std::floor(soc_pct*10)),uint16_t(std::floor(watts/15))};
   return p.valid()?std::optional<Plan>(p):std::nullopt;
 }
+// Operator admission window is only for initiating the one-shot entry.
+inline bool physical_arm_open(uint64_t now,uint64_t arm_at) {
+  return now>=arm_at && now-arm_at<30000;
+}
 // One absolute deadline for the complete physical P2a entry, not the
 // age of a sensor packet. Reserve two watchdog intervals (activation
 // verification and countdown), one final RTU completion and the existing

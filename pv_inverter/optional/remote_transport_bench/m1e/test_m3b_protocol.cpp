@@ -14,6 +14,10 @@ static void ack(Sequence &s,uint16_t reg,uint16_t value,bool write,bool countdow
 }
 static void pair(Sequence &s,uint16_t reg,uint16_t value){ack(s,reg,value,true);ack(s,reg,value,false);}
 int main() {
+  assert(!physical_arm_open(999,1000));
+  assert(physical_arm_open(1000,1000));
+  assert(physical_arm_open(30999,1000));
+  assert(!physical_arm_open(31000,1000));
   // Real P2a: 240 s passive window, 60 s candidate watchdog and 3 s
   // configured per-frame reserve -> 105 s entry window from ARM. No
   // dependency on packet age, no grace at the fixed endpoint.
