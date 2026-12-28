@@ -4,6 +4,10 @@
 #include <iostream>
 using namespace ems_p2;
 int main() {
+  assert(near_zero_current(-0.734) && near_zero_current(-0.61));
+  assert(near_zero_current(0) && near_zero_current(1.0) && near_zero_current(-1.0));
+  assert(!near_zero_current(1.001) && !near_zero_current(-1.001) && !near_zero_current(std::nan("")));
+  assert(!baseline_current(0.61)); // admission and protection unchanged
   // A stale/manual observation cannot arm; only this batch's three callbacks
   // plus newer matching monitor entries can finish within the bounded window.
   NativePreflight pre;

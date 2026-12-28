@@ -186,7 +186,7 @@ class Runtime final : public esphome::Component {
     // No new write/refresh permission, no replay, no automatic inference.
     if (!candidate_ || !p2_inputs_ || p2_native_at_ ||
         candidate_->phase()!=P::ExpiryObservation ||
-        !candidate_->zero_effect_seen() || !candidate_->expiry_probe_read_at() ||
+        (!candidate_->zero_effect_seen() && !candidate_->result().explicit_exit) || !candidate_->expiry_probe_read_at() ||
         candidate_->expiry_probe_mode()!=0) return;
     const auto t=esphome::millis_64();
     const auto n=p2_inputs_();const auto w=p2_.qualified_window(n.wall,t,n.heartbeat,false,false);
@@ -598,6 +598,8 @@ class Runtime final : public esphome::Component {
     }
     if(candidate_ && candidate_->passive_expiry_until())
       root["passive_expiry_until_ms"]=std::to_string(candidate_->passive_expiry_until());
+    if(candidate_ && candidate_->disable_until())
+      root["exit_write_until_ms"]=std::to_string(candidate_->disable_until());
     if(candidate_ && candidate_->activation_mode_read_at()) {
       auto probe=root["activation_probe"].to<JsonObject>();
       probe["mode_read_at_ms"]=std::to_string(candidate_->activation_mode_read_at());
@@ -619,7 +621,8 @@ class Runtime final : public esphome::Component {
         probe["last_one_ms"]=std::to_string(check.last_active_at?check.last_active_at:candidate_->activation_mode_read_at());
       }
       if(check.explicit_exit) {
-        probe["acknowledged"]=check.acknowledged;
+        probe["zero_effect_observed"]=candidate_->zero_effect_seen();
+      probe["acknowledged"]=check.acknowledged;
         probe["already_native"]=check.already_native;
         probe["sent"]=check.sent;
       }
@@ -731,13 +734,14 @@ class Runtime final : public esphome::Component {
       e.observed_at=t;e.observed_request=candidate_request_;
     }
     if(expiry_case && p==P::ExpiryObservation) {
-      // Only the explicit case reserves the original deadline for disable.
+      // Only the explicit case retains the bounded stop-only permission.
       if(!e.explicit_exit || candidate_->result().sent) {e.safe_until=t;e.context.policy_until=t;}
       if(std::string_view(expiry_case)=="physical_exit_loss" && candidate_->result().read_at)
         return {}; // simulate loss of the qualified local provider prior to disable
       if(std::string_view(expiry_case)=="verified" || physical) {
         if(physical && candidate_->activation_countdown_read_at() &&
-           t>candidate_->activation_countdown_read_at()+150) {
+           t>candidate_->activation_countdown_read_at()+150 &&
+           std::string_view(expiry_case)!="physical_exit_nozero") {
           e.observation=O::Zero;e.observed_at=t;e.observed_request=candidate_request_;
         }
         // Host case: actual fixed FC03 response, then explicitly synthetic
@@ -823,7 +827,8 @@ class Runtime final : public esphome::Component {
       p2_preflight_.values[0]==0;
   }
   static bool near_zero(const ems_p2::SourceWindow &w) {
-    return std::abs(w.frame.rows[0].value)<=0.5 && std::abs(w.frame.rows[12].value)<=0.5;
+    return ems_p2::near_zero_current(w.frame.rows[0].value) &&
+           ems_p2::near_zero_current(w.frame.rows[12].value);
   }
   ems_m3b::Evidence p2_sample() {
     using P=ems_m3b::Phase;using O=ems_m3b::Evidence::Observation;

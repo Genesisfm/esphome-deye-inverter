@@ -325,6 +325,8 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
                         await asyncio.sleep(.035)
                     raise AssertionError((wanted,s))
                 if explicit:
+                    if expiry=="physical_exit_nozero":
+                        quiet(fd,2)
                     await mode_poll(0 if expiry=="physical_exit_native" else 2 if expiry=="physical_exit_wrong" else 1)
                     if expiry in ("physical_exit_wrong","physical_exit_loss"):
                         await wait_state("FAULT_LOCKED")
@@ -383,6 +385,8 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
                     skipped=expiry=="physical_exit_native"
                     assert proof["already_native"] is skipped and proof["acknowledged"] is not skipped,s
                     assert proof["sent"] is not skipped,s
+                    assert proof["zero_effect_observed"] is (expiry!="physical_exit_nozero"),s
+                    assert int(s["exit_write_until_ms"])<int(bound),s
                 assert not (await call("submit_zero",zero_payload))["accepted"]
                 quiet(fd,.4)
                 if expiry=="physical_exit":

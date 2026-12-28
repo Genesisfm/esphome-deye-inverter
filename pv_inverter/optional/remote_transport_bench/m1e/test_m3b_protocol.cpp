@@ -32,7 +32,14 @@ int main() {
   assert(!delayed.record(451320,3101,1,60)); // no relapse after 0
   assert(!delayed.record(451330,3102,2,60)); // wrong remote mode
   ReturnCheck off;off.explicit_exit=true;
-  assert(off.next(406664,366181,60,581338,3000,false)==Step::Wait);
+  assert(off.next(396180,366181,60,581338,3000,false)==Step::Wait);
+  assert(off.next(396181,366181,60,581338,3000,false)==Step::Read);
+  assert(physical_disable_until(546365,60)==486365);
+  assert(physical_disable_until(546365,60)>411365); // actual entry ticket
+  ReturnCheck nozero;nozero.explicit_exit=true;
+  assert(nozero.next(408368,341289,60,546365,3000,false)==Step::Read);
+  assert(nozero.record(408369,2992,1,60));
+  assert(nozero.next(411366,341289,60,546365,3000,false)==Step::Disable);
   assert(off.next(406664,366181,60,581338,3000,true)==Step::Read);
   assert(off.record(407000,2880,1,60));
   assert(off.next(407001,366181,60,581338,3000,true)==Step::Disable);

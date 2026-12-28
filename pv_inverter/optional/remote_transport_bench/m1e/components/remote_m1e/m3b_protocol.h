@@ -53,7 +53,14 @@ inline bool zero_entry_completion_window(uint64_t now,uint64_t until,uint64_t bo
   return bound>0 && now<until;
 }
 // No timers grant write authority. Only the explicit arm can reserve
-// one disable, still subject to the original ticket and current evidence.
+// one disable, subject to a separate immutable stop bound and current evidence.
+// The stop-only permission is fixed at admission. Leave the last configured
+// watchdog interval of the original passive bound for independent observation.
+// This neither extends the entry ticket nor assumes a physical timer guarantee.
+inline uint64_t physical_disable_until(uint64_t passive_until,uint16_t watchdog) {
+  const auto reserve=uint64_t(watchdog)*1000;
+  return watchdog>=10 && watchdog<=18000 && passive_until>reserve?passive_until-reserve:0;
+}
 struct ReturnCheck {
   enum class Step { Wait, Read, Disable, Confirm, Expired };
   bool explicit_exit{}, sent{}, acknowledged{}, already_native{};
@@ -69,7 +76,10 @@ struct ReturnCheck {
     if(completion>=until-now) return Step::Expired;
     if(first_native_at) return Step::Read;
     if(explicit_exit && !sent) {
-      if(!zero) return Step::Wait;
+      // Wait for effect evidence only for a bounded sampling interval.
+      // An unproved zero effect must never prevent the authorized stop.
+      const auto sample_ms=std::min(uint64_t(configured_s)*500,uint64_t(30000));
+      if(!zero && (now<last_activation_read || now-last_activation_read<sample_ms)) return Step::Wait;
       if(!read_at || now<read_at || now-read_at>=renew_evidence_ms) return Step::Read;
       return Step::Disable;
     }
