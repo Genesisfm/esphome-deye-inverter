@@ -107,11 +107,10 @@ class Runtime final : public esphome::Component {
 #if !defined(USE_HOST) && defined(EMS_M3B_FENCED_DRIVER)
   // Explicit optional commissioning package, never ordinary firmware.
   void set_p2_native_inputs(std::function<P2NativeInputs()> cb){p2_inputs_=std::move(cb);}
-  bool p2_begin_preflight() {
+  bool p2_begin_preflight(bool explicit_exit=false) {
     using P=ems_m3b::Phase;
-    if (p2_armed_ || p2_cancelled_ || p2_preflight_.begun) {
-      p2_arm_reason_="PREFLIGHT_ALREADY_USED_OR_CANCELLED";return false;
-    }
+    // A duplicate button press must not mutate strategy, ARMED or CANCELLED.
+    if (p2_armed_ || p2_cancelled_ || p2_preflight_.begun) return false;
     if (!candidate_ || !candidate_->available() || !p2_inputs_ ||
         candidate_->phase()!=P::Locked || !p2_transport_ready()) {
       p2_arm_reason_="PROVIDER_OR_TRANSPORT_NOT_READY";return false;
@@ -124,6 +123,7 @@ class Runtime final : public esphome::Component {
       p2_preflight_block_=block;p2_arm_reason_=block;return false;
     }
     if(!p2_preflight_.begin(t,n.bus[0])) return false;
+    p2_explicit_=explicit_exit; // immutable until a failed read-only batch is reset
     p2_preflight_block_="NONE";p2_arm_reason_="PREFLIGHT_READING";return true;
   }
   void p2_preflight_read(size_t i,uint16_t raw) {p2_preflight_.receive(i,raw);}
@@ -177,12 +177,12 @@ class Runtime final : public esphome::Component {
     if(!p2_preflight_.reset_completed(p2_reset_permitted())) {
       p2_reset_reason_="RESET_DENIED";return;
     }
-    p2_reset_reason_="RESET_DONE";p2_arm_reason_="NOT_ARMED";
+    p2_explicit_=false;p2_reset_reason_="RESET_DONE";p2_arm_reason_="NOT_ARMED";
     p2_preflight_block_="NONE";
   }
   void p2_confirm_native() {
     using P=ems_m3b::Phase;
-    // Explicit independent HMI observation after the fixed FC03 probe.
+    // Independent HMI confirmation after a verified native read.
     // No new write/refresh permission, no replay, no automatic inference.
     if (!candidate_ || !p2_inputs_ || p2_native_at_ ||
         candidate_->phase()!=P::ExpiryObservation ||
@@ -192,6 +192,7 @@ class Runtime final : public esphome::Component {
     const auto n=p2_inputs_();const auto w=p2_.qualified_window(n.wall,t,n.heartbeat,false,false);
     if (t>=p2_expiry_ || !w || !native_ok(n) ||
         !fresh_word(n,0,t) || n.remote[0]!=0 ||
+        n.remote[2]!=candidate_->result().request_id ||
         n.remote[1]-1+1000<candidate_->expiry_probe_read_at()) return;
     p2_native_at_=t;
   }
@@ -535,6 +536,7 @@ class Runtime final : public esphome::Component {
     if (candidate_ && candidate_->available()) {
       auto arm=root["p2_arm"].to<JsonObject>();
       const auto t=esphome::millis_64();
+      arm["exit_strategy"]=p2_explicit_?"EXPLICIT":"WATCHDOG";
       arm["reason"]=p2_arm_reason_;
       arm["prepare_reason"]=p2_prepare_reason_;
       arm["preflight_mask"]=p2_preflight_.mask;
@@ -589,21 +591,38 @@ class Runtime final : public esphome::Component {
 #endif
 #endif
 #ifdef EMS_M3B_FENCED_DRIVER
+    if(candidate_ && candidate_->result().explicit_exit) {
+      using P=ems_m3b::Phase;
+      if(candidate_->phase()==P::ExpiryObservation) root["state"]="EXIT_OBSERVATION";
+      if(candidate_->phase()==P::ExpiryObserved) root["state"]="EXIT_OBSERVED";
+    }
     if(candidate_ && candidate_->passive_expiry_until())
       root["passive_expiry_until_ms"]=std::to_string(candidate_->passive_expiry_until());
     if(candidate_ && candidate_->activation_mode_read_at()) {
       auto probe=root["activation_probe"].to<JsonObject>();
       probe["mode_read_at_ms"]=std::to_string(candidate_->activation_mode_read_at());
       probe["reg1100_raw"]=1;
-      probe["countdown_verified"]=candidate_->activation_countdown_read_at()!=0;
+      probe["watchdog_read_verified"]=candidate_->activation_countdown_read_at()!=0;
       if(candidate_->activation_countdown_read_at()) {
-        probe["countdown_read_at_ms"]=std::to_string(candidate_->activation_countdown_read_at());
+        probe["watchdog_read_at_ms"]=std::to_string(candidate_->activation_countdown_read_at());
         probe["reg1101_raw"]=candidate_->activation_countdown();
       }
       probe["physical_effect_verified"]=false;
     }
     if(candidate_ && candidate_->expiry_probe_read_at()) {
-      auto probe=root["expiry_probe"].to<JsonObject>();
+      const auto &check=candidate_->result();
+      auto probe=root[check.explicit_exit?"exit_probe":"expiry_probe"].to<JsonObject>();
+      probe["associated_request"]=std::to_string(check.request_id);
+      probe["reads"]=check.reads;
+      if(check.first_native_at) {
+        probe["first_zero_ms"]=std::to_string(check.first_native_at);
+        probe["last_one_ms"]=std::to_string(check.last_active_at?check.last_active_at:candidate_->activation_mode_read_at());
+      }
+      if(check.explicit_exit) {
+        probe["acknowledged"]=check.acknowledged;
+        probe["already_native"]=check.already_native;
+        probe["sent"]=check.sent;
+      }
       probe["receiver_read_at_ms"]=std::to_string(candidate_->expiry_probe_read_at());
       probe["reg1100_raw"]=candidate_->expiry_probe_mode();
       probe["reg1101_raw"]=candidate_->expiry_probe_watchdog();
@@ -662,6 +681,13 @@ class Runtime final : public esphome::Component {
     // Test-only provider for autonomous expiry. No physical source mapping.
     const char *expiry_case=std::getenv("EMS_P2_EXPIRY_CASE");
     const bool physical=expiry_case && std::string_view(expiry_case).starts_with("physical");
+    e.explicit_exit=physical && std::string_view(expiry_case).starts_with("physical_exit");
+    e.request_counter=candidate_?candidate_->result().request_id+1:1;
+    e.mode_request=candidate_?candidate_->result().request_id:0;
+    e.exit_inputs_ready=e.explicit_exit;
+    if(e.explicit_exit && candidate_ && candidate_->result().read_at &&
+       std::string_view(expiry_case)=="physical_exit_gap" &&
+       t<candidate_->result().read_at+1500) e.exit_inputs_ready=false;
     if(expiry_case && (candidate_request_.sequence || physical)) {
       if(!candidate_expiry_until_) candidate_expiry_until_=t+
           (physical?240000:std::string_view(expiry_case)=="verified"?30000:10000);
@@ -705,8 +731,10 @@ class Runtime final : public esphome::Component {
       e.observed_at=t;e.observed_request=candidate_request_;
     }
     if(expiry_case && p==P::ExpiryObservation) {
-      // Exercise passive observation after loss of write authority.
-      e.safe_until=t; e.context.policy_until=t;
+      // Only the explicit case reserves the original deadline for disable.
+      if(!e.explicit_exit || candidate_->result().sent) {e.safe_until=t;e.context.policy_until=t;}
+      if(std::string_view(expiry_case)=="physical_exit_loss" && candidate_->result().read_at)
+        return {}; // simulate loss of the qualified local provider prior to disable
       if(std::string_view(expiry_case)=="verified" || physical) {
         if(physical && candidate_->activation_countdown_read_at() &&
            t>candidate_->activation_countdown_read_at()+150) {
@@ -714,10 +742,10 @@ class Runtime final : public esphome::Component {
         }
         // Host case: actual fixed FC03 response, then explicitly synthetic
         // physical evidence. Do not equate the response with physical proof.
-        if(const auto read=candidate_->expiry_probe_read_at()) {
+        if(const auto read=candidate_->result().first_native_at) {
           e.context.mode=Mode::Native;
           e.expiry_mode_read_at=read;
-          if(t>read+150) {
+          if(t>read+150 && std::string_view(expiry_case)!="physical_exit_no_hmi") {
             e.observation=O::ExpiryNative;
             e.observed_at=read+150;
             e.observed_request=candidate_request_;
@@ -752,7 +780,7 @@ class Runtime final : public esphome::Component {
   Request p2_bound_{};
   Time p2_arm_at_{},p2_expiry_{},p2_native_at_{};
   uint16_t p2_soc_{};
-  bool p2_armed_{},p2_issued_{},p2_cancelled_{};
+  bool p2_armed_{},p2_issued_{},p2_cancelled_{},p2_explicit_{};
   const char *p2_arm_reason_{"NOT_ARMED"};
   const char *p2_prepare_reason_{"NOT_REQUESTED"},*p2_sample_reason_{"NOT_SAMPLED"};
   const char *p2_preflight_block_{"NONE"},*p2_reset_reason_{"NOT_REQUESTED"};
@@ -823,9 +851,10 @@ class Runtime final : public esphome::Component {
       p2_sample_reason_="P2_BASELINE_NOT_STABLE";
       if(!p2_.stable_baseline(*w)) return e;
     }
+    e.explicit_exit=p2_explicit_;e.request_counter=n.bus[0];e.mode_request=n.remote[2];
     const bool native_after=passive && p2_native_at_ &&
       candidate_->expiry_probe_read_at() && candidate_->expiry_probe_mode()==0 &&
-      n.remote[1] && n.remote[0]==0;
+      fresh_word(n,0,t) && n.remote[0]==0 && n.remote[2]==candidate_->result().request_id;
     e.context.scope=p2_scope_;e.context.authorized=true;e.context.owner_clear=true;
     e.context.checks_ok=e.context.local_ok=true;
     e.context.native_baseline=baseline || native_after;
@@ -847,6 +876,10 @@ class Runtime final : public esphome::Component {
     // wait for its accepted UTC report before the observable success.
     e.observation_current=w->current && !p2_.pending();
     e.bounded_request=p2_bound_;
+    // Requalify the stricter admission bound for the one mode-off write.
+    // Pending clock handovers cannot authorize this action.
+    e.exit_inputs_ready=p2_explicit_ && passive && e.observation_current &&
+      fresh_word(n,0,t) && remote_raw && ems_p2::pack_values_ok(w->frame,true);
     if(passive && e.observation_current) {
       // Both independent JK report times must be later than the final raw
       // read, not simply the arrival time of a repeated HA snapshot.

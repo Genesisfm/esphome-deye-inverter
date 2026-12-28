@@ -52,6 +52,45 @@ inline uint64_t physical_entry_until(uint64_t passive_until,uint16_t watchdog,ui
 inline bool zero_entry_completion_window(uint64_t now,uint64_t until,uint64_t bound) {
   return bound>0 && now<until;
 }
+// No timers grant write authority. Only the explicit arm can reserve
+// one disable, still subject to the original ticket and current evidence.
+struct ReturnCheck {
+  enum class Step { Wait, Read, Disable, Confirm, Expired };
+  bool explicit_exit{}, sent{}, acknowledged{}, already_native{};
+  uint64_t read_at{}, request_id{}, first_native_at{}, last_active_at{};
+  uint16_t mode{}, watchdog{}, reads{}, reads_before_off{};
+  // Bounded FC03 cadence while the hardware still reports active. Avoid
+  // a race with the 30 s freshness check while awaiting independent HMI.
+  static constexpr uint64_t recheck_ms=5000, renew_evidence_ms=20000;
+  Step next(uint64_t now,uint64_t last_activation_read,uint16_t configured_s,
+            uint64_t until,uint64_t completion,bool zero) const {
+    if(now>=until || !completion) return Step::Expired;
+    if(first_native_at && now>=read_at && now-read_at<renew_evidence_ms) return Step::Confirm;
+    if(completion>=until-now) return Step::Expired;
+    if(first_native_at) return Step::Read;
+    if(explicit_exit && !sent) {
+      if(!zero) return Step::Wait;
+      if(!read_at || now<read_at || now-read_at>=renew_evidence_ms) return Step::Read;
+      return Step::Disable;
+    }
+    if(!acknowledged && explicit_exit) return Step::Wait;
+    if(!explicit_exit && (now<last_activation_read ||
+         now-last_activation_read<uint64_t(configured_s)*1000)) return Step::Wait;
+    if(!read_at || (acknowledged && reads==reads_before_off)) return Step::Read;
+    return now>=read_at && now-read_at>=recheck_ms ? Step::Read : Step::Wait;
+  }
+  bool record(uint64_t t,uint64_t id,uint16_t raw,uint16_t wd) {
+    if(!t || !id || id<=request_id || t<=read_at || raw>1 ||
+       (first_native_at && raw!=0) || (sent && !acknowledged)) return false;
+    read_at=t; request_id=id; mode=raw; watchdog=wd; ++reads;
+    if(raw==1) last_active_at=t;
+    if(!raw && !first_native_at) {
+      first_native_at=t;
+      already_native=explicit_exit && !sent;
+    }
+    return true;
+  }
+};
 enum class Phase { Locked, Entry, ZeroObservation, ZeroHold, ZeroRefresh, Charge, Renew, EffectObservation,
                    Active, Exit, NativeObservation, ExpiryObservation, ExpiryObserved, Fault };
 struct Op {
@@ -104,8 +143,8 @@ class Sequence {
     add({1101,plan_.watchdog,true,false}); read(1101,plan_.watchdog,true);
     return true;
   }
-  // P2a: irreversible passive wait. There is no operation to send and
-  // neither refresh nor explicit exit is available in this observation phase.
+  // Retire the entry sequence. The driver owns the bounded return check.
+  // This sequence cannot resume, refresh or start a generic exit.
   bool observe_expiry() {
     if ((phase_!=Phase::ZeroHold && phase_!=Phase::ZeroObservation) || !zero_only_ || refreshed_ || next()) return false;
     reset(Phase::ExpiryObservation); return true;
@@ -165,7 +204,7 @@ class Sequence {
     if (physical) {read(1105,2);read(1110,p.soc);}
     else {pair(1105,5);pair(1110,p.soc);}
     pair(1109,0);
-    // Physical P2a: final write ACK ends write authority. The identical
+    // Physical P2: final write ACK ends entry authority. The identical
     // two FC03 verification reads are performed by the passive driver.
     if(physical) add({1100,1,true,false});
     else {pair(1100,1); read(1101,p.watchdog,true);}

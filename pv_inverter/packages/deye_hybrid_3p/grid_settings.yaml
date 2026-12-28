@@ -599,9 +599,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x;
@@ -624,9 +622,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x;
@@ -649,9 +645,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x;
@@ -674,9 +668,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x;
@@ -699,9 +691,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x;
@@ -724,9 +714,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x;
@@ -752,9 +740,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 10;
@@ -780,9 +766,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 10;
@@ -808,9 +792,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -836,9 +818,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -865,9 +845,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 10;
@@ -894,9 +872,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 10;
@@ -923,9 +899,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -952,9 +926,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -981,9 +953,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 10;
@@ -1010,9 +980,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 10;
@@ -1039,9 +1007,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 10;
@@ -1068,9 +1034,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 10;
@@ -1097,9 +1061,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1126,9 +1088,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1155,9 +1115,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1184,9 +1142,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1213,9 +1169,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 10;
@@ -1241,9 +1195,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1269,9 +1221,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1297,9 +1247,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1325,9 +1273,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1353,9 +1299,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1381,9 +1325,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1409,9 +1351,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1437,9 +1377,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1465,9 +1403,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1493,9 +1429,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1521,9 +1455,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1549,9 +1481,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1577,9 +1507,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1605,9 +1533,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1633,9 +1559,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1661,9 +1585,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1689,9 +1611,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1717,9 +1637,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1746,9 +1664,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1775,9 +1691,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1803,9 +1717,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1832,9 +1744,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 10;
@@ -1861,9 +1771,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 10;
@@ -1890,9 +1798,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1919,9 +1825,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1947,9 +1851,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -1976,9 +1878,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 10;
@@ -2005,9 +1905,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 10;
@@ -2033,9 +1931,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -2061,9 +1957,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -2089,9 +1983,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -2117,9 +2009,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -2145,9 +2035,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -2173,9 +2061,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -2201,9 +2087,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -2229,9 +2113,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -2257,9 +2139,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -2284,9 +2164,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 1000;
@@ -2312,9 +2190,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -2339,9 +2215,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 1000;
@@ -2367,9 +2241,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -2394,9 +2266,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 1000;
@@ -2422,9 +2292,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -2449,9 +2317,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 1000;
@@ -2478,9 +2344,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -2507,9 +2371,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -2536,9 +2398,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -2565,9 +2425,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -2594,9 +2452,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -2623,9 +2479,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -2652,9 +2506,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -2681,9 +2533,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -2709,9 +2559,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -2737,9 +2585,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -2765,9 +2611,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -2793,9 +2637,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -2821,9 +2663,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 100;
@@ -2850,9 +2690,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 1000;
@@ -2879,9 +2717,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 1000;
@@ -2908,9 +2744,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 1000;
@@ -2937,9 +2771,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 1000;
@@ -2966,9 +2798,7 @@ number:
     write_lambda: |-
       if (!id(allow_grid_settings_changes).state) {
         ESP_LOGW("grid_settings", "Write blocked");
-        float current = item->state;
-        item->publish_state(x);
-        item->set_timeout("gs_revert", 500, [item, current]() { item->publish_state(current); });
+        item->publish_state(item->state);
         return {};
       }
       return x * 1000;
