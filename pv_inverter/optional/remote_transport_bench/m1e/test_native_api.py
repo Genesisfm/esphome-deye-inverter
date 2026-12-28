@@ -30,10 +30,10 @@ def frame(data):
     return bytes(data)+crc.to_bytes(2,"little")
 
 
-def expect(fd,pdu):
+def expect(fd,pdu,timeout=3):
     wanted=frame(pdu)
     out=bytearray()
-    end=time.monotonic()+3
+    end=time.monotonic()+timeout
     while len(out)<len(wanted):
         left=end-time.monotonic()
         assert left>0 and select.select([fd],[],[],left)[0], out.hex()
@@ -79,6 +79,8 @@ def ha_packet(captured=None,token='a'*32):
 
 async def scenario(fd,zero=False,expiry=None,handover=None):
     physical=bool(expiry and expiry.startswith("physical"))
+    slow=expiry=="physical_slow"
+    missing_reply=expiry=="physical_timeout"
     for attempt in range(20):
         client=APIClient("127.0.0.1",16053,noise_psk=KEY,expected_name="m1e-api-pty")
         try:
@@ -140,7 +142,7 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
                 async def keep_source_fresh():
                     i=1
                     while True:
-                        await asyncio.sleep(3)
+                        await asyncio.sleep(5 if slow or missing_reply else 3)
                         token=f"{i:032x}"
                         heartbeat(token)
                         packet(token,int(time.time()))
@@ -238,19 +240,52 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
         def pair(reg,value):
             write(reg,value)
             read(reg,value)
+        if missing_reply:
+            # Actual first watchdog write is transmitted, but no matching
+            # response arrives. This must still fault; no further frame.
+            await asyncio.to_thread(expect,fd,[126,16,4,77,0,1,2,0,10],10)
+            await asyncio.sleep(3)
+            failed=await call("status")
+            assert failed["state"]=="FAULT_LOCKED",failed
+            quiet(fd,.5)
+            print("P2 PHYSICAL NO-REPLY TIMEOUT LOCKED, NO REPLAY OR FURTHER TX")
+            return
         if physical:
             # Exact deployed physical mapping, not the old dummy mode-5 path.
             # The provider revokes policy authority as soon as the final
             # activation FC16 ACK transitions to passive. Both raw FC03s must
             # still complete, without any refresh/exit/positive command.
-            pair(1101,10)
-            pair(1104,1)
-            read(1105,2)
-            read(1110,850)
-            pair(1109,0)
-            write(1100,1)
-            read(1100,1)
-            read(1101,0 if expiry=="physical_bad" else 9)
+            if slow:
+                # Replay the full physical sequence using a real RTU
+                # response delay + 600 ms turnaround, while HA renews its
+                # actual observation packet at the deployed five-second cadence.
+                # This takes longer than the old 12 s ticket. Exact expect()
+                # enforces one transmission per operation and activation last.
+                start_entry=time.monotonic()
+                ops=((True,1101,10),(False,1101,10),(True,1104,1),(False,1104,1),
+                     (False,1105,2),(False,1110,850),(True,1109,0),(False,1109,0),
+                     (True,1100,1),(False,1100,1),(False,1101,9))
+                for i,(writing,reg,value) in enumerate(ops):
+                    hi,lo=reg>>8,reg&255
+                    request=([126,16,hi,lo,0,1,2,value>>8,value&255] if writing
+                             else [126,3,hi,lo,0,1])
+                    await asyncio.to_thread(expect,fd,request,10)
+                    await asyncio.sleep(1.35)
+                    reply=[126,16,hi,lo,0,1] if writing else [126,3,2,value>>8,value&255]
+                    os.write(fd,frame(reply))
+                    if i==8:
+                        elapsed=time.monotonic()-start_entry
+                        assert elapsed>12,elapsed
+                        print(f"P2 PHYSICAL FIELD TIMING REGRESSION: {elapsed:.2f}s entry, unchanged exact ticket")
+            else:
+                pair(1101,10)
+                pair(1104,1)
+                read(1105,2)
+                read(1110,850)
+                pair(1109,0)
+                write(1100,1)
+                read(1100,1)
+                read(1101,0 if expiry=="physical_bad" else 9)
             if expiry=="physical_bad":
                 for _ in range(50):
                     status=await call("status")
@@ -356,12 +391,14 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
             assert not (await call("refresh_zero",refresh))["accepted"]
             quiet(fd,.25) # raw native observation can precede physical evidence
             assert (await call("status"))["state"]=="EXPIRY_OBSERVATION"
-            terminal="EXPIRY_OBSERVED" if expiry in ("verified","physical") else "FAULT_LOCKED"
-            if expiry in ("verified","physical"):
+            terminal="EXPIRY_OBSERVED" if expiry in ("verified","physical","physical_slow") else "FAULT_LOCKED"
+            if expiry in ("verified","physical","physical_slow"):
                 # Wait for the single, expiry-only read after the dummy
                 # watchdog interval. No writes may appear on this PTY.
                 assert await asyncio.to_thread(lambda: bool(select.select([fd],[],[],12)[0]))
                 expect(fd,bytes([126,3,0x04,0x4c,0,2]))
+                if slow:
+                    await asyncio.sleep(1.35)
                 os.write(fd,frame(bytes([126,3,4,0,0,0,0])))
             for _ in range(260):
                 status=await call("status")
@@ -371,7 +408,7 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
                 assert status["state"]=="EXPIRY_OBSERVATION",status
                 await asyncio.sleep(.05)
             assert status["state"]==terminal and not status["physical_native_verified"],status
-            if expiry in ("verified","physical"):
+            if expiry in ("verified","physical","physical_slow"):
                 assert status["expiry_probe"]["reg1100_raw"]==0 and status["expiry_probe"]["reg1101_raw"]==0,status
                 assert not status["expiry_probe"]["physical_effect_verified"],status
             assert not (await call("refresh_zero",refresh))["accepted"]

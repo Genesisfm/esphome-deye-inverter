@@ -259,5 +259,30 @@ int main() {
   ctx.observations_until=17000;
   assert(bounded.tick(12999,ctx));
   assert(!bounded.tick(13000,ctx)); // renewal cannot extend ticket
+  // Physical entry budget is longer than 12 s, but can never prolong
+  // the source window or fixed end. All ordinary ticket semantics stay.
+  ctx.policy_until=241000;ctx.observations_until=13000;
+  Guard physical(4,true);assert(physical.confirm_native(1000,ctx,true));
+  assert(!physical.issue(1000,ctx,106000).valid());
+  auto entry=physical.issue(1000,ctx,106000,true);
+  assert(entry.deadline==106000);
+  assert(physical.accept(1500,ctx,{entry,1}));
+  assert(physical.before_send(2000,ctx,entry));
+  assert(physical.event(2100,ctx,entry,Event::Sent));
+  assert(physical.event(3000,ctx,entry,Event::Ack));
+  // Continuous, distinct accepted source windows across the whole entry.
+  for(Time now=6000;now<106000;now+=5000) {
+    ctx.observations_until=now+12000;
+    assert(physical.tick(now,ctx));
+  }
+  ctx.observations_until=117000;
+  assert(physical.tick(105999,ctx));
+  assert(!physical.tick(106000,ctx));
+  Guard physical_stale(5,true);ctx.observations_until=13000;
+  assert(physical_stale.confirm_native(1000,ctx,true));
+  auto stale_ticket=physical_stale.issue(1000,ctx,106000,true);
+  assert(physical_stale.accept(1500,ctx,{stale_ticket,1}));
+  assert(!physical_stale.tick(13000,ctx));
+  std::cout<<"P2 physical long entry, unchanged source expiry and fixed endpoint PASS\n";
   std::cout<<"P2 coherent source, preflight qualification, fixed ticket and hard limits PASS\n";
 }

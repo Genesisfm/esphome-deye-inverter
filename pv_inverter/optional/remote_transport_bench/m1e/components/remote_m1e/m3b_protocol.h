@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cmath>
 #include <optional>
+#include <limits>
 #include <span>
 
 namespace ems_m3b {
@@ -25,6 +26,25 @@ inline std::optional<Plan> encode(double dc_goal_w,double dc_grid_budget_w,doubl
   const double watts=std::min({dc_goal_w,dc_grid_budget_w,cap_a*voltage_floor_v,18000.0});
   Plan p{watchdog,uint16_t(std::floor(soc_pct*10)),uint16_t(std::floor(watts/15))};
   return p.valid()?std::optional<Plan>(p):std::nullopt;
+}
+// Operator admission window is only for initiating the one-shot entry.
+inline bool physical_arm_open(uint64_t now,uint64_t arm_at) {
+  return now>=arm_at && now-arm_at<30000;
+}
+// One absolute deadline for the complete physical P2a entry, not the
+// age of a sensor packet. Reserve two watchdog intervals (activation
+// verification and countdown), one final RTU completion and the existing
+// 12 s source window for the fresh native/HMI evidence. The separately
+// approved independent-stop margin is outside the original passive bound.
+// Every queued frame still needs fresh source evidence and the full
+// configured response reserve. No extension/retry after transmission.
+inline uint64_t physical_entry_until(uint64_t passive_until,uint16_t watchdog,uint64_t completion) {
+  constexpr uint64_t source_window_ms=12000;
+  if(watchdog<10 || watchdog>18000 || !completion ||
+     completion>std::numeric_limits<uint64_t>::max()-uint64_t(watchdog)*2000-source_window_ms)
+    return 0;
+  const auto reserve=uint64_t(watchdog)*2000+completion+source_window_ms;
+  return passive_until>reserve?passive_until-reserve:0;
 }
 // No extension of the immutable receiver/source deadline. While a frame is
 // already on the wire, merely observe its completion; do not reserve time for

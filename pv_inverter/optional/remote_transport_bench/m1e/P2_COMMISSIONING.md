@@ -210,9 +210,12 @@ accepted frame. After a successful single FC03 batch the preflight waits
 within the original 10 s for all current native/BMS/P1/baseline conditions
 and atomically arms, without another query or timeout renewal.
 
-For supervised zero only, the ticket is capped at 12 s from issuance and
-the existing 30 s arm expiry (whichever is earlier). Its lifetime is
-independent of the remaining age of one snapshot. Every actual queue and
+For nonphysical supervised zero in the earlier fixture, the ticket is capped
+at 12 s from issuance. The physical P2a entry instead has one transaction
+budget derived from the fixed passive endpoint (see below). The 30 s ARM
+window is solely for prepare AND submit, not the execution of an already
+accepted one-shot entry. Both paths remain independent of the remaining age
+of one snapshot. Every actual queue and
 pre-wire decision still requires current qualified source and sufficient
 completion reserve; every response must meet current evidence, immutable
 ticket/scope and exact correlation. A still valid but too short observation
@@ -240,3 +243,12 @@ Field #388: actual mode 1 obtained and both packs independently near zero; the f
 Physical P2a now ends the write route at the exact final FC16 1100=1 ACK, not after its readback. The existing individual FC03 1100=1 and FC03 1101 valid countdown are required immediately afterwards with the same qualified current safety evidence and exact response correlation, under the earlier of the original passive bound and one candidate watchdog interval from activation ACK. No write permission, refresh, reissued lease or extra read count; the fixed expiry FC03 and independent zero/HMI evidence remain mandatory. A mismatch, true source or transport fault, or exhausted bound still locks. Final watchdog timer unchanged at 60 s; source ceilings, entry write deadline and policy unchanged. Host actual physical mapping tests retire the synthetic write-policy bound at the final FC16 ACK, verify both read-only queries and successful autonomous expiry fixture, and reject a zero countdown without further traffic.
 
 Status p2_arm.readiness gives the current read-only gate and native cap values before ARM; a failed prerequisite does not consume a read-only batch. p2_arm.preflight_blocker preserves the last specific wait reason through timeout. The explicit local P2 Reset Preflight is allowed only with all three callbacks received, the failed batch inactive and initially native raw mode, no arm/session/ticket/accepted command or cancellation, clean transport and locked candidate. It clears only the read-only batch so the next explicit arm requests three newly correlated reads; cannot reset bus faults, incomplete/uncertain operations, owner state, watchdog, write authority, or a Remote trial. No automatic replay. First-fault status includes policy/source deadlines, completion reserve and on-wire flag. No hardware upload or physical success claimed.
+
+
+### Whole-transaction budget (28 December 2026 field failure)
+
+Field #388: entry FC03 1110 was never sent although source/policy were current and the bus was clean: 2,993 ms remained of the former 12 s ticket against the unchanged 3,000 ms transport reserve. The physical sequence contains nine ordered entry frames; actual normal shared-bus turnaround/queue delay is not the measured RTU response alone.
+
+The existing immutable passive endpoint is 240 s from ARM. The zero-only physical entry ticket ends once, at that endpoint minus two watchdog intervals (activation readback and subsequent countdown), one configured frame completion and the existing 12 s observation window for native evidence. With 60 s watchdog and 3 s configured completion this gives 105 s from ARM for the entire entry. The separate 30 s ARM still gates both prepare and submit; all current BMS/P1/heartbeat/source checks, exact correlations, configured frame cutoff and 240 s passive / 300 s independent total stop window remain. No renewal, replay, timeout shortening, additional writes, or positive physical authority. Entry still ends at correlated final FC16 ACK; only existing three passive reads and independent proof follow. Mode-2 and SOC word are only read as previously. Host tests use actual isolated encrypted API + RTU with per-frame 1.35 s response delay, 600 ms turnaround, ongoing 5 s source reports, full activation and expiry, plus a missing-response test. The tests do not establish physical firmware watchdog semantics or field success.
+
+Review: Deye MODBUS RTU register map (https://download.axilogi.com/DEYE/Other/MODBUS_RTU.pdf#page=41), Modbus serial line single in-flight request/configured response timeout (https://www.modbus.org/docs/Modbus_over_serial_line_V1.pdf), ESPHome turnaround and send-wait distinction (https://esphome.io/components/modbus/), HACS public remote-control implementation (https://github.com/mk-devs/deye-modbus-ha-mk), and Tweakers real-user report (https://gathering.tweakers.net/forum/list_messages/2177594/70). The forum reports staging watchdog/side/mode/setpoint then activation last; the HACS README suggests mode first, so these experiences do not prove identical device firmware behavior. We keep the previously verified installation-specific activation-last zero-only sequence and 60 s watchdog. No forum claim is a hardware safety release.
