@@ -132,6 +132,8 @@ inline bool sample_valid(const Role &role, const Sample &s,int64_t capture) {
          (role.kind!=2 || s.value==0 || s.value==1) &&
          (role.kind!=3 || std::floor(s.value)==s.value);
 }
+// Effect measurement only; never use the deadband to relax physical caps.
+inline bool near_zero_current(double a) { return std::isfinite(a) && std::abs(a)<=1.0; }
 // Commissioning admission only: bounded discharge, not battery safety limits.
 // Sign follows the observed JK source (negative = discharge). A small
 // near-zero tolerance is unchanged; genuine charging is not admitted.

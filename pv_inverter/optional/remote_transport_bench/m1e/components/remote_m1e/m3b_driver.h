@@ -54,6 +54,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
 #endif
   Time passive_expiry_until() const {return zero_ticket_?(expiry_until_?expiry_until_:issued_expiry_until_):0;}
   Time last_raw_read_at() const {return last_raw_;}
+  Time disable_until() const {return disable_until_;}
   bool zero_effect_seen() const {return zero_effect_seen_;}
   const char *first_fault_reason() const {return first_fault_reason_;}
   const char *first_fault_provider_reason() const {return first_fault_provider_reason_;}
@@ -107,6 +108,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     if (!guard_.accept(t,v.context,v.limits,intent)) return false;
     if (!sequence_.begin_zero(v.watchdog,soc,physical_zero_)) {fault();return false;}
     expiry_until_=v.expiry_observe_until;
+    disable_until_=check_.explicit_exit?physical_disable_until(expiry_until_,v.watchdog):0;
     pending_=intent;plan_=Plan{v.watchdog,soc,0};first_=true;return true;
   }
   bool refresh_zero(const Request &r) {
@@ -151,10 +153,10 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
         using Step=ReturnCheck::Step;
         const auto step=check_.next(t,last_raw_,plan_.watchdog,
             std::min(expiry_until_,v.expiry_observe_until),v.completion_ms,zero_effect_seen_);
-        // The pre-exit check and disable must both fit the original ticket.
+        // No new entry permission. Only the one typed OFF has its own fixed bound.
         if(check_.explicit_exit && !check_.sent && !check_.already_native &&
-           !request_fits(v,t,pending_->request.ticket.deadline,0)) {
-          fault("EXIT_TICKET_OR_ZERO_WINDOW",&v);return;
+           !request_fits(v,t,disable_until_,0)) {
+          fault("EXIT_STOP_WINDOW",&v);return;
         }
         if(step==Step::Expired) {fault("RETURN_WINDOW_EXHAUSTED",&v);return;}
         if(step==Step::Read) {queue_passive(v,t,Probe::Expiry);return;}
@@ -174,7 +176,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
       }
       const auto raw_at=probe_expiry_?check_.first_native_at:v.expiry_mode_read_at;
       if (
-          (!physical_zero_ || (zero_effect_seen_ && v.observation_current && activation_countdown_at_)) &&
+          (!physical_zero_ || ((zero_effect_seen_ || check_.explicit_exit) && v.observation_current && activation_countdown_at_)) &&
           (!probe_expiry_ || (raw_at && check_.mode==0)) &&
           v.observation==Evidence::Observation::ExpiryNative &&
           same(v.observed_request,pending_->request) &&
@@ -370,14 +372,14 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   static constexpr Op disable_{1100,0,true,false};
   bool exit_context(const Evidence &v,Time t) const {
     return physical_zero_ && check_.explicit_exit && !check_.sent && !check_.already_native &&
-      zero_effect_seen_ && check_.read_at && check_.mode==1 && t>=check_.read_at &&
+      check_.read_at && check_.mode==1 && t>=check_.read_at &&
       t-check_.read_at<30000 && check_.request_id && check_.request_id==v.mode_request &&
       v.context.mode==Mode::Remote && pending_ && pending_->intent.zero_only &&
       v.context.authorized && v.context.transport_drained && v.watchdog==plan_.watchdog &&
-      v.expiry_observe_until==expiry_until_ && request_fits(v,t,pending_->request.ticket.deadline,0);
+      v.expiry_observe_until==expiry_until_ && request_fits(v,t,disable_until_,0);
   }
   bool exit_current(const Evidence &v,Time t) const {
-    return v.exit_inputs_ready && v.observation_current && observed(v,Evidence::Observation::Zero,t);
+    return v.exit_inputs_ready && v.observation_current;
   }
   static constexpr std::array<uint8_t,5> probe_pdu(Probe p) {
     switch(p) {
@@ -395,7 +397,8 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   }
   Time probe_until(const Evidence &v,Probe p) const {
     const auto bound=std::min(expiry_until_,v.expiry_observe_until);
-    if(p==Probe::Disable) return pending_?std::min(bound,pending_->request.ticket.deadline):0;
+    if(p==Probe::Disable || (p==Probe::Expiry && check_.explicit_exit && !check_.sent && !check_.already_native))
+      return pending_?std::min(bound,disable_until_):0;
     return p==Probe::Expiry?bound:std::min(bound,activation_until_);
   }
   bool probe_request_fits(const Evidence &v,Time t,uint64_t wire_us,Probe p) const {
@@ -578,7 +581,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   Sequence sequence_;
   Plan plan_{};
   std::optional<Envelope> pending_;
-  Time last_raw_{}, expiry_until_{}, issued_expiry_until_{};
+  Time last_raw_{}, expiry_until_{}, issued_expiry_until_{}, disable_until_{};
   uint16_t issued_watchdog_{};
   bool busy_{},wire_sent_{},first_{},zero_ticket_{},zero_effect_seen_{};
   bool probe_expiry_{},physical_zero_{},expiry_probe_pending_{},handover_retired_{};
