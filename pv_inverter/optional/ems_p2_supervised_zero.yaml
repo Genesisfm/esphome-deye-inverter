@@ -101,6 +101,16 @@ button:
     on_press:
       - script.execute: ems_p2_native_preflight
   - platform: template
+    name: "EMS P2 Reset Preflight"
+    entity_category: config
+    on_press:
+      - if:
+          condition:
+            not:
+              script.is_running: ems_p2_native_preflight
+          then:
+            - lambda: id(ems_remote_receiver).p2_reset_preflight();
+  - platform: template
     name: "EMS P2 Confirm Native TOU"
     entity_category: config
     on_press:

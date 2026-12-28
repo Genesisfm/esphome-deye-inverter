@@ -76,9 +76,12 @@ int main() {
   // Physical trial: leave the current mode-2 and SOC setting intact.
   Sequence physical;assert(physical.begin_zero(60,800,true));
   pair(physical,1101,60);pair(physical,1104,1);ack(physical,1105,2,false);
-  ack(physical,1110,800,false);pair(physical,1109,0);pair(physical,1100,1);
-  ack(physical,1101,60,false,true);
+  ack(physical,1110,800,false);pair(physical,1109,0);ack(physical,1100,1,true);
+  // Final FC16 ACK ends the sequence's write route; the driver's two
+  // passive readbacks are not part of this write ticket.
+  assert(physical.phase()==Phase::ZeroObservation && !physical.next());
   assert(physical.observe_expiry() && !physical.next() && !physical.refresh_zero_once());
+  assert(!physical.exit() && !physical.renew(*p));
   assert(physical.expiry_native_observed());
   Sequence unknown;zero_entry(unknown);unknown.fault();
   assert(!unknown.expiry_native_observed() && !unknown.refresh_zero_once() && !unknown.next());

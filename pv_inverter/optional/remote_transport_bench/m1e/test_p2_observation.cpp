@@ -28,6 +28,31 @@ int main() {
   NativePreflight incomplete;assert(incomplete.begin(1000,100));
   incomplete.receive(0,0);incomplete.receive(1,2);
   assert(!incomplete.ready(1100,words));
+  // A read-only batch may be reset ONLY after all callbacks and an explicit
+  // safe caller decision, with no reuse of prior request identities.
+  NativePreflight reset;assert(reset.begin(1000,100));
+  reset.receive(0,0);reset.receive(1,2);
+  assert(!reset.reset_completed(true));
+  reset.receive(2,800);assert(!reset.reset_completed(true));
+  reset.stop();assert(!reset.reset_completed(false));
+  assert(reset.reset_completed(true) && reset.mask==0 && !reset.begun);
+  assert(reset.begin(2000,110));reset.receive(0,0);reset.receive(1,2);reset.receive(2,800);
+  assert(!reset.ready(2100,words)); // old reads cannot satisfy new request floor
+  for(size_t i=0;i<3;++i) {words[i*9+1]=2051+i;words[i*9+2]=111+i;}
+  assert(reset.consume(2100,words,true));assert(!reset.reset_completed(true));
+  NativeInputs native;
+  native.heartbeat_age=native.ccl_age=native.dcl_age=native.age108=native.age109=
+      native.age128=native.age552=100;
+  native.relay=5;native.ccl=240;native.dcl=255;
+  native.cap108=75;native.cap109=native.cap128=120;native.bus[8]=100;
+  assert(!native_gate_reason(native));
+  native.cap108=0;assert(std::string(native_gate_reason(native))=="CAP108_NOT_POSITIVE");
+  native.cap108=75;assert(!native_gate_reason(native));
+  native.bus[2]=1;assert(std::string(native_gate_reason(native))=="MODBUS_UNPAIRED");
+  native.bus[2]=0;native.heartbeat_age=15000;
+  assert(std::string(native_gate_reason(native))=="HEARTBEAT_STALE");
+  native.heartbeat_age=100;native.age109=30000;
+  assert(std::string(native_gate_reason(native))=="CAP109_STALE");
   Receiver r; Frame f;
   f.token=std::string(32,'a'); f.captured=100;
   for(size_t i=0;i<roles.size();++i) {

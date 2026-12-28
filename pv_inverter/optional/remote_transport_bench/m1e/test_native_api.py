@@ -78,6 +78,7 @@ def ha_packet(captured=None,token='a'*32):
 
 
 async def scenario(fd,zero=False,expiry=None,handover=None):
+    physical=bool(expiry and expiry.startswith("physical"))
     for attempt in range(20):
         client=APIClient("127.0.0.1",16053,noise_psk=KEY,expected_name="m1e-api-pty")
         try:
@@ -88,6 +89,7 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
             if attempt==19:
                 raise
             await asyncio.sleep(.2)
+    refresh_task=None
     try:
         _,services=await client.list_entities_services()
         names={s.name:s for s in services}
@@ -101,7 +103,7 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
         status=await call("status")
         assert status["backend"]=="DUMMY_PTY" and status["state"]=="NATIVE",status
         assert not status["local_observations"]["remote_mode_seen"], status
-        if handover:
+        if handover or physical:
             subscriptions=set()
             subscribed=asyncio.Event()
             def on_sub(entity,attribute):
@@ -123,9 +125,19 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
                     await asyncio.sleep(.01)
                 raise AssertionError((field,observed))
             heartbeat("a"*32)
-            start=int(time.time())-4
+            start=int(time.time())-(1 if physical else 4)
             packet("a"*32,start)
             await source_state("snapshot_complete_current")
+            if physical:
+                async def keep_source_fresh():
+                    i=1
+                    while True:
+                        await asyncio.sleep(3)
+                        token=f"{i:032x}"
+                        heartbeat(token)
+                        packet(token,int(time.time()))
+                        i+=1
+                refresh_task=asyncio.create_task(keep_source_fresh())
         if zero and not expiry and not handover:
             # Exercise the actual state attribute subscription and JSON decoder,
             # not a direct C++ Receiver fixture or an actuator API.
@@ -214,7 +226,40 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
         def pair(reg,value):
             write(reg,value)
             read(reg,value)
-        if handover=="prewire":
+        if physical:
+            # Exact deployed physical mapping, not the old dummy mode-5 path.
+            # The provider revokes policy authority as soon as the final
+            # activation FC16 ACK transitions to passive. Both raw FC03s must
+            # still complete, without any refresh/exit/positive command.
+            pair(1101,10)
+            pair(1104,1)
+            read(1105,2)
+            read(1110,850)
+            pair(1109,0)
+            write(1100,1)
+            read(1100,1)
+            read(1101,0 if expiry=="physical_bad" else 9)
+            if expiry=="physical_bad":
+                for _ in range(50):
+                    status=await call("status")
+                    if status["state"]=="FAULT_LOCKED":
+                        break
+                    await asyncio.sleep(.02)
+                assert status["state"]=="FAULT_LOCKED",status
+                quiet(fd,.25)
+                print("P2 PHYSICAL PASSIVE COUNTDOWN MISMATCH LOCKED, NO FURTHER TX")
+                return
+            for _ in range(50):
+                status=await call("status")
+                if status.get("activation_probe",{}).get("countdown_verified"):
+                    break
+                await asyncio.sleep(.02)
+            assert status["state"]=="EXPIRY_OBSERVATION",status
+            assert status["activation_probe"]["reg1100_raw"]==1,status
+            assert status["activation_probe"]["reg1101_raw"]==9,status
+            assert status["last_accepted"]["deadline"]==ticket["deadline"],status
+            print("P2 EXACT PHYSICAL ENTRY + READBACK AFTER WRITE AUTHORITY RETIRED PASS")
+        elif handover=="prewire":
             # Host-only precise interleaving: the observation reserve shrinks
             # after queue acceptance and before transmission. The real hub
             # must deny the pre-wire request and deliver exactly on_not_sent.
@@ -268,7 +313,8 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
         else:
             for reg,value in ((1101,10),(1104,1),(1105,5),(1110,850),(1109,0),(1100,1)):
                 pair(reg,value)
-        read(1101,9)
+        if not physical:
+            read(1101,9)
         # No positive charge before the separate synthetic zero observation.
         quiet(fd,.05)
         if not zero:
@@ -298,8 +344,8 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
             assert not (await call("refresh_zero",refresh))["accepted"]
             quiet(fd,.25) # raw native observation can precede physical evidence
             assert (await call("status"))["state"]=="EXPIRY_OBSERVATION"
-            terminal="EXPIRY_OBSERVED" if expiry=="verified" else "FAULT_LOCKED"
-            if expiry=="verified":
+            terminal="EXPIRY_OBSERVED" if expiry in ("verified","physical") else "FAULT_LOCKED"
+            if expiry in ("verified","physical"):
                 # Wait for the single, expiry-only read after the dummy
                 # watchdog interval. No writes may appear on this PTY.
                 assert await asyncio.to_thread(lambda: bool(select.select([fd],[],[],12)[0]))
@@ -313,7 +359,7 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
                 assert status["state"]=="EXPIRY_OBSERVATION",status
                 await asyncio.sleep(.05)
             assert status["state"]==terminal and not status["physical_native_verified"],status
-            if expiry=="verified":
+            if expiry in ("verified","physical"):
                 assert status["expiry_probe"]["reg1100_raw"]==0 and status["expiry_probe"]["reg1101_raw"]==0,status
                 assert not status["expiry_probe"]["physical_effect_verified"],status
             assert not (await call("refresh_zero",refresh))["accepted"]
@@ -360,6 +406,9 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
         print("P2 DRIVER PASS: zero only, one refresh, explicit exit" if zero else
               "M3B NATIVE API PASS: actual dummy FC16/FC03 staged entry, synthetic effect, explicit exit, invalid/replayed requests rejected")
     finally:
+        if refresh_task:
+            refresh_task.cancel()
+            await asyncio.gather(refresh_task,return_exceptions=True)
         await client.disconnect()
 
 

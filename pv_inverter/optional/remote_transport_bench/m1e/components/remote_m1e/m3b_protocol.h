@@ -144,7 +144,11 @@ class Sequence {
     // both before enabling. No assumption of verified mode-5/SOC behavior.
     if (physical) {read(1105,2);read(1110,p.soc);}
     else {pair(1105,5);pair(1110,p.soc);}
-    pair(1109,0); pair(1100,1); read(1101,p.watchdog,true);
+    pair(1109,0);
+    // Physical P2a: final write ACK ends write authority. The identical
+    // two FC03 verification reads are performed by the passive driver.
+    if(physical) add({1100,1,true,false});
+    else {pair(1100,1); read(1101,p.watchdog,true);}
     return true;
   }
   void reset(Phase phase){phase_=phase;size_=index_=0;}
