@@ -142,7 +142,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
       // before independent zero-current evidence may count.
       if(physical_zero_ && !activation_countdown_at_) {
         if(t>=activation_until_) {fault("ACTIVATION_READBACK_DEADLINE",&v);return;}
-        if(!busy_) queue_passive(v,t,activation_mode_at_?Probe::ActivationCountdown:Probe::ActivationMode);
+        queue_passive(v,t,activation_mode_at_?Probe::ActivationCountdown:Probe::ActivationMode);
         return;
       }
       if(physical_zero_ && !check_.first_native_at && v.observation_current &&
@@ -165,7 +165,12 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
         }
         if(step!=Step::Confirm) return;
         if(physical_zero_ && (v.context.mode!=Mode::Native || !v.mode_request ||
-           v.mode_request!=check_.request_id)) {fault("RETURN_MONITOR_MISMATCH",&v);return;}
+           v.mode_request<check_.request_id)) {fault("RETURN_MONITOR_MISMATCH",&v);return;}
+        if(physical_zero_ && v.mode_request!=check_.request_id) {
+          // A separate manual FC03 also read zero. Re-establish the
+          // driver's own association on the normal read-only cadence.
+          return;
+        }
       }
       const auto raw_at=probe_expiry_?check_.first_native_at:v.expiry_mode_read_at;
       if (
@@ -176,6 +181,12 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
           raw_at>last_raw_ && raw_at<=v.observed_at &&
           v.observed_at<=t && v.context.mode==Mode::Native &&
           v.context.native_baseline && v.context.transport_drained) {
+        // One final FC03 after HMI prevents a 30 s readback expiring
+        // between a human confirmation and the next EMS cycle. Mode must
+        // remain native, even if an earlier FC03 was already in flight.
+        if(physical_zero_ && check_.read_at<=v.observed_at) {
+          queue_passive(v,t,Probe::Expiry);return;
+        }
         sequence_.expiry_native_observed();
         pending_.reset();
       }
@@ -231,8 +242,10 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     }
   }
   void revoke() {
+    // Even a completed supervised observation can still have a durable
+    // owner if the EMS lost the result. A local revoke cancels that proof.
     if (sequence_.phase()==Phase::Exit || sequence_.phase()==Phase::NativeObservation ||
-        sequence_.phase()==Phase::ExpiryObserved) return;
+        (sequence_.phase()==Phase::ExpiryObserved && !physical_zero_)) return;
     auto v=sample();
     guard_.stop();
     // Only clean/idle independently qualified exit, never queue it behind

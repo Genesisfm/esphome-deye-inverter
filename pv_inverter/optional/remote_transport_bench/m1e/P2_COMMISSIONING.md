@@ -1,4 +1,19 @@
-# P2 — zero-demand commissioning (issue #388)
+# P2 • Begeleide terugkeer naar TOU (28 december 2026)
+
+Actueel voor ESP PR #24 samen met EMS PR #544. Het volledige draaiboek, de vaste installatieversies en de consolecode staan in de [overdracht van #388](https://github.com/Genesisfm/ems/issues/388). Alleen begeleid nulvermogen. Geen productieautorisatie. De oudere chronologische ontwerpnotities hieronder zijn historisch.
+
+1. Hergebruik het goedgekeurde onafhankelijke stopplan en de bestaande veiligheidscontrole. Een poging per schone start, alleen na READY, normale TOU en actuele, stabiele metingen. Controleer alle bestaande eisen voor de betreffende installatie. Geen tweede schrijver, EV-laden, actieve laadsessie of openstaande eigenaar. Kies vooraf één beëindiging met de lokale Arm-knop. Deze keuze staat daarna vast. De knop zelf leest alleen 1100, 1105 en 1110. De EMS start één REMOTE_ZERO na die controle.
+2. **EXPLICIT** (Arm Explicit Exit) bewaart binnen hetzelfde ticket uitsluitend de mogelijkheid tot één FC16 1100=0, na bevestigde activering, onafhankelijk gemeten nulstroom, actuele veiligheidscontrole en nieuwe FC03. Bij reeds native volgt geen FC16 en telt het resultaat alleen als herstel. Bij onzekere uitkomst volgt geen herhaling. Een ACK volstaat nooit. Na de ACK volgt een aparte FC03.
+3. **WATCHDOG** (Arm) retireert bij de activerings-ACK alle schrijfbevoegdheid. Eerste gecombineerde FC03 na het nominale interval. Geen refresh en geen OFF. Geen vrijgave op basis van verstreken tijd. De registerkaart beschrijft 1101 als instelbaar in seconden. Het woord is geen bewezen zichtbare afteller. De twee waarden 60 rond 366181 en 426260 ms bewijzen geen timerstart, duur of resetoorzaak. Geen wijziging van de eerder werkende activeringsvolgorde.
+4. Beide routes gebruiken hetzelfde kanaal. Bij 1100=1 volgt na minimaal 5 s alleen een nieuwe uitlezing. Bij 0 bewaart de ESP de eerste 0 en de laatste 1 en vernieuwt de meting na 20 s zolang HMI-bevestiging ontbreekt. Lees uitsluitend de statusactie. Controleer ook daadwerkelijk herstelde normale TOU en vermogensgedrag op de installatie. Druk dan eenmaal op EMS P2 Confirm Native TOU. Na de bevestiging is opnieuw een overeenkomende FC03 vereist. De EMS toetst de sessie, het verzoeknummer en de actualiteit. Laat de sessie volledig afronden. Een terugval of gewijzigde identiteit mag geen succes opleveren.
+5. Ongewijzigde grenzen vanaf ARM zijn 30 s voor starten, 105 s voor het totale schrijfticket inclusief eventuele expliciete beëindiging en 240 s voor de observatie. De resterende 60 s tot de vooraf afgesproken totale 300 s zijn bestemd voor de onafhankelijke stop. Bewaak deze grenzen ook onafhankelijk. Stop eerder bij gevaar of onzekerheid. Cancel Local trekt alleen lokale toestemming in en schakelt de omvormer zelf niet uit. Geen herstart of herhaling bij onzekerheid. De preflight-reset is uitsluitend voor een volledig afgehandelde leesbatch vóór toestemming.
+6. Registreer beide resultaten apart. Activering, nulvermogen en ongewijzigde TOU-instellingen bewijzen geen terugkeer. EXPLICIT bewijst geen zelfstandige uitvalbeveiliging. Ook WATCHDOG onder normaal leesverkeer bewijst niet wat er gebeurt bij communicatieverlies. Voor productie blijven onafhankelijk gecontroleerde uitvalvalidatie, de overige kwalificaties en afzonderlijke autorisatie vereist. Geen opzettelijke net-, BMS- of communicatie-uitval in deze proef.
+
+---
+
+# Historisch logboek tot en met PR #23 • geen actuele bedieningsinstructies
+
+## P2 — zero-demand commissioning (issue #388)
 
 P0/P1 complete on SUN-15K-SG05LP3-EU-SM2 MAIN 2107-1175-1809 / HMI
 1001-C05C, protocol 0104. Installed read-only ESP head 0075a978...

@@ -57,7 +57,7 @@ inline bool zero_entry_completion_window(uint64_t now,uint64_t until,uint64_t bo
 struct ReturnCheck {
   enum class Step { Wait, Read, Disable, Confirm, Expired };
   bool explicit_exit{}, sent{}, acknowledged{}, already_native{};
-  uint64_t read_at{}, request_id{}, first_native_at{};
+  uint64_t read_at{}, request_id{}, first_native_at{}, last_active_at{};
   uint16_t mode{}, watchdog{}, reads{}, reads_before_off{};
   // Bounded FC03 cadence while the hardware still reports active. Avoid
   // a race with the 30 s freshness check while awaiting independent HMI.
@@ -83,6 +83,7 @@ struct ReturnCheck {
     if(!t || !id || id<=request_id || t<=read_at || raw>1 ||
        (first_native_at && raw!=0) || (sent && !acknowledged)) return false;
     read_at=t; request_id=id; mode=raw; watchdog=wd; ++reads;
+    if(raw==1) last_active_at=t;
     if(!raw && !first_native_at) {
       first_native_at=t;
       already_native=explicit_exit && !sent;

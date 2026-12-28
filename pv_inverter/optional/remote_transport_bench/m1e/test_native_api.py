@@ -325,7 +325,15 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
                         await asyncio.sleep(.035)
                     raise AssertionError((wanted,s))
                 if explicit:
-                    await mode_poll(0 if expiry=="physical_exit_native" else 1)
+                    await mode_poll(0 if expiry=="physical_exit_native" else 2 if expiry=="physical_exit_wrong" else 1)
+                    if expiry in ("physical_exit_wrong","physical_exit_loss"):
+                        await wait_state("FAULT_LOCKED")
+                        quiet(fd,.5)
+                        print("P2 REFUSED OFF WITHOUT VALID LOCAL EVIDENCE PASS",expiry)
+                        return
+                    if expiry=="physical_exit_gap":
+                        quiet(fd,.85)
+                        await wait_state(phase)
                     if expiry!="physical_exit_native":
                         await asyncio.to_thread(expect,fd,[126,16,4,76,0,1,2,0,0],4)
                         if expiry=="physical_exit_unknown":
@@ -359,15 +367,27 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
                     quiet(fd,.5)
                     print("P2 RAW ONLY, LATE HMI WAIT AND LOCAL REVOKE PASS")
                     return
+                # The HMI event alone never releases. Require another actual
+                # native FC03 response, including the case of a relapse.
+                await mode_poll(1 if expiry=="physical_exit_relapse" else 0)
+                if expiry=="physical_exit_relapse":
+                    await wait_state("FAULT_LOCKED")
+                    quiet(fd,.5)
+                    print("P2 RETURN RELAPSE LOCKED PASS")
+                    return
                 s=await wait_state("EXIT_OBSERVED" if explicit else "EXPIRY_OBSERVED")
                 proof=s["exit_probe" if explicit else "expiry_probe"]
                 assert proof["reg1100_raw"]==0 and proof["reg1101_raw"]==10 and int(proof["associated_request"])>0,s
+                assert int(proof["last_one_ms"]) < int(proof["first_zero_ms"]) < int(proof["receiver_read_at_ms"]),proof
                 if explicit:
                     skipped=expiry=="physical_exit_native"
                     assert proof["already_native"] is skipped and proof["acknowledged"] is not skipped,s
                     assert proof["sent"] is not skipped,s
                 assert not (await call("submit_zero",zero_payload))["accepted"]
                 quiet(fd,.4)
+                if expiry=="physical_exit":
+                    assert (await call("revoke",{"boot":boot}))["state"]=="FAULT_LOCKED"
+                    quiet(fd,.3)
                 print("P2 RETURN PASS",expiry,s["state"],proof)
                 return
         elif handover=="prewire":
@@ -464,6 +484,11 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
                 if slow:
                     await asyncio.sleep(1.35)
                 os.write(fd,frame(bytes([126,3,4,0,0,0,0])))
+                if physical:
+                    await asyncio.to_thread(expect,fd,[126,3,4,76,0,2],8)
+                    if slow:
+                        await asyncio.sleep(1.35)
+                    os.write(fd,frame([126,3,4,0,0,0,0]))
             for _ in range(260):
                 status=await call("status")
                 assert status["passive_expiry_until_ms"]==bound,status

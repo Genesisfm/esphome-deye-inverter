@@ -109,9 +109,8 @@ class Runtime final : public esphome::Component {
   void set_p2_native_inputs(std::function<P2NativeInputs()> cb){p2_inputs_=std::move(cb);}
   bool p2_begin_preflight(bool explicit_exit=false) {
     using P=ems_m3b::Phase;
-    if (p2_armed_ || p2_cancelled_ || p2_preflight_.begun) {
-      p2_arm_reason_="PREFLIGHT_ALREADY_USED_OR_CANCELLED";return false;
-    }
+    // A duplicate button press must not mutate strategy, ARMED or CANCELLED.
+    if (p2_armed_ || p2_cancelled_ || p2_preflight_.begun) return false;
     if (!candidate_ || !candidate_->available() || !p2_inputs_ ||
         candidate_->phase()!=P::Locked || !p2_transport_ready()) {
       p2_arm_reason_="PROVIDER_OR_TRANSPORT_NOT_READY";return false;
@@ -615,6 +614,10 @@ class Runtime final : public esphome::Component {
       auto probe=root[check.explicit_exit?"exit_probe":"expiry_probe"].to<JsonObject>();
       probe["associated_request"]=std::to_string(check.request_id);
       probe["reads"]=check.reads;
+      if(check.first_native_at) {
+        probe["first_zero_ms"]=std::to_string(check.first_native_at);
+        probe["last_one_ms"]=std::to_string(check.last_active_at?check.last_active_at:candidate_->activation_mode_read_at());
+      }
       if(check.explicit_exit) {
         probe["acknowledged"]=check.acknowledged;
         probe["already_native"]=check.already_native;
@@ -682,6 +685,9 @@ class Runtime final : public esphome::Component {
     e.request_counter=candidate_?candidate_->result().request_id+1:1;
     e.mode_request=candidate_?candidate_->result().request_id:0;
     e.exit_inputs_ready=e.explicit_exit;
+    if(e.explicit_exit && candidate_ && candidate_->result().read_at &&
+       std::string_view(expiry_case)=="physical_exit_gap" &&
+       t<candidate_->result().read_at+1500) e.exit_inputs_ready=false;
     if(expiry_case && (candidate_request_.sequence || physical)) {
       if(!candidate_expiry_until_) candidate_expiry_until_=t+
           (physical?240000:std::string_view(expiry_case)=="verified"?30000:10000);
@@ -725,8 +731,10 @@ class Runtime final : public esphome::Component {
       e.observed_at=t;e.observed_request=candidate_request_;
     }
     if(expiry_case && p==P::ExpiryObservation) {
-      // Exercise passive observation after loss of write authority.
+      // Only the explicit case reserves the original deadline for disable.
       if(!e.explicit_exit || candidate_->result().sent) {e.safe_until=t;e.context.policy_until=t;}
+      if(std::string_view(expiry_case)=="physical_exit_loss" && candidate_->result().read_at)
+        return {}; // simulate loss of the qualified local provider prior to disable
       if(std::string_view(expiry_case)=="verified" || physical) {
         if(physical && candidate_->activation_countdown_read_at() &&
            t>candidate_->activation_countdown_read_at()+150) {
