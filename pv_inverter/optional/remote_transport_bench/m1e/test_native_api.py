@@ -81,6 +81,8 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
     physical=bool(expiry and expiry.startswith("physical"))
     slow=expiry=="physical_slow"
     missing_reply=expiry=="physical_timeout"
+    explicit=bool(expiry and expiry.startswith("physical_exit"))
+    constant=explicit or expiry=="physical_late"
     for attempt in range(20):
         client=APIClient("127.0.0.1",16053,noise_psk=KEY,expected_name="m1e-api-pty")
         try:
@@ -285,7 +287,7 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
                 pair(1109,0)
                 write(1100,1)
                 read(1100,1)
-                read(1101,0 if expiry=="physical_bad" else 9)
+                read(1101,0 if expiry=="physical_bad" else 10 if constant else 9)
             if expiry=="physical_bad":
                 for _ in range(50):
                     status=await call("status")
@@ -298,14 +300,76 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
                 return
             for _ in range(50):
                 status=await call("status")
-                if status.get("activation_probe",{}).get("countdown_verified"):
+                if status.get("activation_probe",{}).get("watchdog_read_verified"):
                     break
                 await asyncio.sleep(.02)
-            assert status["state"]=="EXPIRY_OBSERVATION",status
+            phase="EXIT_OBSERVATION" if explicit else "EXPIRY_OBSERVATION"
+            assert status["state"]==phase,status
             assert status["activation_probe"]["reg1100_raw"]==1,status
-            assert status["activation_probe"]["reg1101_raw"]==9,status
+            assert status["activation_probe"]["reg1101_raw"]==(10 if constant else 9),status
             assert status["last_accepted"]["deadline"]==ticket["deadline"],status
             print("P2 EXACT PHYSICAL ENTRY + READBACK AFTER WRITE AUTHORITY RETIRED PASS")
+            if constant:
+                # The actual encrypted client sees the same readback/status
+                # shapes. Use a constant watchdog WORD across the whole run.
+                bound=status["passive_expiry_until_ms"]
+                async def mode_poll(mode,timeout=8):
+                    await asyncio.to_thread(expect,fd,[126,3,4,76,0,2],timeout)
+                    os.write(fd,frame([126,3,4,0,mode,0,10]))
+                async def wait_state(wanted):
+                    for _ in range(100):
+                        s=await call("status")
+                        assert s["passive_expiry_until_ms"]==bound,s
+                        if s["state"]==wanted:
+                            return s
+                        await asyncio.sleep(.035)
+                    raise AssertionError((wanted,s))
+                if explicit:
+                    await mode_poll(0 if expiry=="physical_exit_native" else 1)
+                    if expiry!="physical_exit_native":
+                        await asyncio.to_thread(expect,fd,[126,16,4,76,0,1,2,0,0],4)
+                        if expiry=="physical_exit_unknown":
+                            s=await wait_state("FAULT_LOCKED")
+                            assert s["exit_probe"]["sent"] and not s["exit_probe"]["acknowledged"],s
+                            quiet(fd,.5)
+                            print("P2 MISSING EXIT ACK LOCKED, NO REPLAY PASS")
+                            return
+                        os.write(fd,frame([126,16,4,76,0,1]))
+                        if expiry=="physical_exit_late":
+                            await mode_poll(1)
+                            await asyncio.sleep(.25)
+                            s=await wait_state(phase)
+                            assert s["exit_probe"]["reg1100_raw"]==1 and s["exit_probe"]["acknowledged"],s
+                        await mode_poll(0)
+                else:
+                    await mode_poll(1,14)
+                    await asyncio.sleep(.25)
+                    s=await wait_state(phase)
+                    assert s["expiry_probe"]["reg1100_raw"]==1 and s["expiry_probe"]["reg1101_raw"]==10,s
+                    await mode_poll(0)
+                if expiry=="physical_exit_no_hmi":
+                    await asyncio.sleep(.6)
+                    s=await wait_state(phase)
+                    assert s["exit_probe"]["reg1100_raw"]==0 and s["exit_probe"]["acknowledged"],s
+                    await mode_poll(0,24)  # refresh only the FC03 proof
+                    await asyncio.sleep(.15)
+                    s=await wait_state(phase)
+                    assert s["exit_probe"]["reads"]==3,s
+                    assert (await call("revoke",{"boot":boot}))["state"]=="FAULT_LOCKED"
+                    quiet(fd,.5)
+                    print("P2 RAW ONLY, LATE HMI WAIT AND LOCAL REVOKE PASS")
+                    return
+                s=await wait_state("EXIT_OBSERVED" if explicit else "EXPIRY_OBSERVED")
+                proof=s["exit_probe" if explicit else "expiry_probe"]
+                assert proof["reg1100_raw"]==0 and proof["reg1101_raw"]==10 and int(proof["associated_request"])>0,s
+                if explicit:
+                    skipped=expiry=="physical_exit_native"
+                    assert proof["already_native"] is skipped and proof["acknowledged"] is not skipped,s
+                    assert proof["sent"] is not skipped,s
+                assert not (await call("submit_zero",zero_payload))["accepted"]
+                quiet(fd,.4)
+                print("P2 RETURN PASS",expiry,s["state"],proof)
+                return
         elif handover=="prewire":
             # Host-only precise interleaving: the observation reserve shrinks
             # after queue acceptance and before transmission. The real hub

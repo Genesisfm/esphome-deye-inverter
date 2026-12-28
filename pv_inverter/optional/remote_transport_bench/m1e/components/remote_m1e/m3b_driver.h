@@ -24,6 +24,9 @@ struct Evidence {
   bool profile_verified{}, correlated{}, exit_verified{}, zero_trial_authorized{};
   // Supervised acceptance cutoff only. Cannot satisfy the positive path.
   bool trial_transport_ready{}, observation_current{};
+  // These are provider observations. Revoke cannot grant mode-off.
+  bool explicit_exit{}, exit_inputs_ready{};
+  uint64_t request_counter{}, mode_request{};
   // Independent physical event tied to immutable request after raw read. None
   // of these fields are derived from a write ACK or supplied by API clients.
   enum class Observation { None, Zero, Charge, Native, ExpiryNative };
@@ -65,9 +68,10 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   Time first_fault_policy_until() const {return first_fault_policy_until_;}
   Time first_fault_completion_ms() const {return first_fault_completion_ms_;}
   bool first_fault_wire_sent() const {return first_fault_wire_sent_;}
-  Time expiry_probe_read_at() const {return expiry_probe_read_at_;}
-  uint16_t expiry_probe_mode() const {return expiry_probe_mode_;}
-  uint16_t expiry_probe_watchdog() const {return expiry_probe_watchdog_;}
+  const ReturnCheck &result() const {return check_;}
+  Time expiry_probe_read_at() const {return check_.read_at;}
+  uint16_t expiry_probe_mode() const {return check_.mode;}
+  uint16_t expiry_probe_watchdog() const {return check_.watchdog;}
   bool confirm_native() {
     auto v=sample(); auto t=now();
     return sequence_.phase()==Phase::Locked && (v.profile_verified || v.zero_trial_authorized) && v.correlated &&
@@ -89,7 +93,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     const auto soc=uint16_t(std::floor(intent.intent.target_soc*10));
     if (!soc || v.watchdog<10 || v.watchdog>18000) return false;
 #ifndef USE_HOST
-    // First physical commissioning is strictly passive expiry (P2a).
+    // Both strategies retain the fixed passive ceiling and no refresh.
     // Even the latest possible entry/readback must leave the entire
     // proposed watchdog interval inside the independent observation bound.
     // This checks arithmetic, not the physical validity of watchdog units.
@@ -99,7 +103,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
         v.completion_ms>=v.expiry_observe_until-intent.request.ticket.deadline-uint64_t(v.watchdog)*1000)
       return false;
 #endif
-    if(physical_zero_ && !v.expiry_observe_until) return false;
+    if(physical_zero_ && (!v.expiry_observe_until || v.explicit_exit!=check_.explicit_exit)) return false;
     if (!guard_.accept(t,v.context,v.limits,intent)) return false;
     if (!sequence_.begin_zero(v.watchdog,soc,physical_zero_)) {fault();return false;}
     expiry_until_=v.expiry_observe_until;
@@ -130,7 +134,9 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     if (phase==Phase::ExpiryObservation) {
       // Passive evidence may arrive after the write lease ended. Do not
       // renew that lease or equate elapsed time / raw mode zero with TOU.
-      if (!expiry_observation_ok(v,t)) {fault("PASSIVE_EVIDENCE_OR_DEADLINE",&v);return;}
+      if(t>=expiry_until_) {fault("RETURN_DEADLINE",&v);return;}
+      if(!expiry_observation_ok(v,t)) {fault("RETURN_EVIDENCE_INVALID",&v);return;}
+      if(busy_) return;
       // Physical entry is done at the correlated final FC16 ACK. Neither
       // FC03 below can issue or extend a write ticket. Both are required
       // before independent zero-current evidence may count.
@@ -139,20 +145,32 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
         if(!busy_) queue_passive(v,t,activation_mode_at_?Probe::ActivationCountdown:Probe::ActivationMode);
         return;
       }
-      if(physical_zero_ && v.observation_current && observed(v,Evidence::Observation::Zero,t))
-        zero_effect_seen_=true;
-      // Read once, no refresh, no retry. The last activation read bounds
-      // when the candidate watchdog was staged. Raw words alone are not
-      // a physical return observation.
-      if (probe_expiry_ && !expiry_probe_attempted_ &&
-          t>=last_raw_ && t-last_raw_>=uint64_t(plan_.watchdog)*1000) {
-        if(!busy_) queue_passive(v,t,Probe::Expiry);
-        return;
+      if(physical_zero_ && !check_.first_native_at && v.observation_current &&
+         observed(v,Evidence::Observation::Zero,t)) zero_effect_seen_=true;
+      if(probe_expiry_) {
+        using Step=ReturnCheck::Step;
+        const auto step=check_.next(t,last_raw_,plan_.watchdog,
+            std::min(expiry_until_,v.expiry_observe_until),v.completion_ms,zero_effect_seen_);
+        // The pre-exit check and disable must both fit the original ticket.
+        if(check_.explicit_exit && !check_.sent && !check_.already_native &&
+           !request_fits(v,t,pending_->request.ticket.deadline,0)) {
+          fault("EXIT_TICKET_OR_ZERO_WINDOW",&v);return;
+        }
+        if(step==Step::Expired) {fault("RETURN_WINDOW_EXHAUSTED",&v);return;}
+        if(step==Step::Read) {queue_passive(v,t,Probe::Expiry);return;}
+        if(step==Step::Disable) {
+          if(!exit_context(v,t)) {fault("EXIT_PROOF_MISMATCH",&v);return;}
+          if(exit_current(v,t)) queue_passive(v,t,Probe::Disable);
+          return;
+        }
+        if(step!=Step::Confirm) return;
+        if(physical_zero_ && (v.context.mode!=Mode::Native || !v.mode_request ||
+           v.mode_request!=check_.request_id)) {fault("RETURN_MONITOR_MISMATCH",&v);return;}
       }
-      const auto raw_at=probe_expiry_?expiry_probe_read_at_:v.expiry_mode_read_at;
+      const auto raw_at=probe_expiry_?check_.first_native_at:v.expiry_mode_read_at;
       if (
           (!physical_zero_ || (zero_effect_seen_ && v.observation_current && activation_countdown_at_)) &&
-          (!probe_expiry_ || (raw_at && expiry_probe_mode_==0)) &&
+          (!probe_expiry_ || (raw_at && check_.mode==0)) &&
           v.observation==Evidence::Observation::ExpiryNative &&
           same(v.observed_request,pending_->request) &&
           raw_at>last_raw_ && raw_at<=v.observed_at &&
@@ -219,7 +237,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     guard_.stop();
     // Only clean/idle independently qualified exit, never queue it behind
     // an unverified command. Otherwise stop refresh and rely on proven expiry.
-    if (!busy_ && exit_ok(v,now()) && sequence_.exit()) {pending_.reset();return;}
+    if (!physical_zero_ && !busy_ && exit_ok(v,now()) && sequence_.exit()) {pending_.reset();return;}
     fault("REVOKED_LOCAL_ONLY",&v);
   }
  private:
@@ -265,7 +283,10 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
       issued_watchdog_=v.watchdog;
     }
 #endif
-    if (ticket.valid()) zero_ticket_=zero;
+    if (ticket.valid()) {
+      zero_ticket_=zero;
+      check_.explicit_exit=zero && physical_zero_ && probe_expiry_ && v.explicit_exit;
+    }
     return ticket;
   }
   static bool transport_ok(const Evidence &v,bool zero) {
@@ -325,14 +346,26 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     return zero_ticket_ && pending_ && (!busy_ || expiry_probe_pending_) && !sequence_.next() &&
            expiry_until_ && t<std::min(expiry_until_,v.expiry_observe_until) &&
            v.zero_trial_authorized && transport_ok(v,true) && v.context.checks_ok &&
+           (!physical_zero_ || v.explicit_exit==check_.explicit_exit) &&
            v.context.local_ok && v.context.owner_clear &&
            v.context.scope==pending_->request.ticket.scope &&
            same(v.bounded_request,pending_->request) &&
            t<v.context.observations_until;
   }
-  // Three exact passive read-only steps. The first two retain the proven
-  // individual FC03 PDUs; the final fixed expiry query retains count=2.
-  enum class Probe { None, ActivationMode, ActivationCountdown, Expiry };
+  // Reuse the fenced queue and fixed Op encoding. No API register/value.
+  enum class Probe { None, ActivationMode, ActivationCountdown, Expiry, Disable };
+  static constexpr Op disable_{1100,0,true,false};
+  bool exit_context(const Evidence &v,Time t) const {
+    return physical_zero_ && check_.explicit_exit && !check_.sent && !check_.already_native &&
+      zero_effect_seen_ && check_.read_at && check_.mode==1 && t>=check_.read_at &&
+      t-check_.read_at<30000 && check_.request_id && check_.request_id==v.mode_request &&
+      v.context.mode==Mode::Remote && pending_ && pending_->intent.zero_only &&
+      v.context.authorized && v.context.transport_drained && v.watchdog==plan_.watchdog &&
+      v.expiry_observe_until==expiry_until_ && request_fits(v,t,pending_->request.ticket.deadline,0);
+  }
+  bool exit_current(const Evidence &v,Time t) const {
+    return v.exit_inputs_ready && v.observation_current && observed(v,Evidence::Observation::Zero,t);
+  }
   static constexpr std::array<uint8_t,5> probe_pdu(Probe p) {
     switch(p) {
       case Probe::ActivationMode: return {3,0x04,0x4c,0,1};
@@ -342,12 +375,14 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     }
   }
   bool passive_probe_matches(uint8_t addr,std::span<const uint8_t> in) const {
+    if(probe_==Probe::Disable) return addr==slave_ && disable_.match_request(in);
     const auto p=probe_pdu(probe_);
     return probe_!=Probe::None && addr==slave_ && in.size()==p.size() &&
            std::equal(in.begin(),in.end(),p.begin());
   }
   Time probe_until(const Evidence &v,Probe p) const {
     const auto bound=std::min(expiry_until_,v.expiry_observe_until);
+    if(p==Probe::Disable) return pending_?std::min(bound,pending_->request.ticket.deadline):0;
     return p==Probe::Expiry?bound:std::min(bound,activation_until_);
   }
   bool probe_request_fits(const Evidence &v,Time t,uint64_t wire_us,Probe p) const {
@@ -356,7 +391,9 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
            v.completion_ms>wire_us/1000+(wire_us%1000!=0) && v.completion_ms<until-t;
   }
   bool probe_fits(const Evidence &v,Time t,uint64_t wire_us,Probe p) const {
-    return probe_request_fits(v,t,wire_us,p) && t<v.context.observations_until &&
+    return probe_request_fits(v,t,wire_us,p) &&
+           (p!=Probe::Disable || (exit_context(v,t) && exit_current(v,t))) &&
+           t<v.context.observations_until &&
            v.completion_ms<v.context.observations_until-t;
   }
   void queue_passive(const Evidence &v,Time t,Probe p) {
@@ -367,7 +404,11 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
       fault("PASSIVE_PROBE_WINDOW",&v);return;
     }
     probe_=p;expiry_probe_pending_=busy_=true;wire_sent_=false;
-    if(p==Probe::Expiry) expiry_probe_attempted_=true;
+    if(p==Probe::Disable) {
+      const auto off=disable_.pdu();
+      if(!Base::queue_pdu(std::span<const uint8_t>(off))) fault("EXIT_QUEUE",&v);
+      return;
+    }
     const auto data=probe_pdu(p);
     if(!Base::queue_pdu(std::span<const uint8_t>(data))) fault("PASSIVE_PROBE_QUEUE",&v);
   }
@@ -381,6 +422,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
       const bool correlated=busy_ && !wire_sent_ && passive_probe_matches(addr,pdu);
       const bool ok=correlated && probe_fits(v,t,wire_us,probe_);
       if(!ok && correlated && v.trial_transport_ready &&
+         (probe_!=Probe::Disable || exit_context(v,t)) &&
          probe_request_fits(v,t,wire_us,probe_)) {
         handover_retired_=true;return false; // exact never-sent callback required
       }
@@ -410,6 +452,9 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     auto v=sample();const auto *op=sequence_.next();
     if (expiry_probe_pending_ && sequence_.phase()==Phase::ExpiryObservation) {
       if (!busy_ || !passive_probe_matches(addr,request)) {fault("PASSIVE_SENT_CORRELATION",&v);return;}
+      if(probe_==Probe::Disable) {
+        check_.sent=true;check_.reads_before_off=check_.reads;
+      }
       wire_sent_=true;return;
     }
     if (!busy_ || addr!=slave_ || !op || !op->match_request(request)) {fault("SENT_CORRELATION",&v);return;}
@@ -424,8 +469,18 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     if (expiry_probe_pending_ && sequence_.phase()==Phase::ExpiryObservation) {
       const auto p=probe_;
       if (!busy_ || !wire_sent_ || !passive_probe_matches(addr,request) ||
-          !expiry_observation_ok(v,t) || t>=probe_until(v,p) ||
-          response.size()!=(p==Probe::Expiry?6u:4u) || response[0]!=3 ||
+          !expiry_observation_ok(v,t) || t>=probe_until(v,p)) {
+        fault("RETURN_CORRELATION_OR_DEADLINE",&v);return;
+      }
+      if(p==Probe::Disable) {
+        if(!check_.sent || check_.acknowledged || !disable_.match_response(response)) {
+          fault("EXIT_ACK_UNCONFIRMED",&v);return;
+        }
+        check_.acknowledged=true;
+        probe_=Probe::None;expiry_probe_pending_=busy_=wire_sent_=false;
+        return;
+      }
+      if(response.size()!=(p==Probe::Expiry?6u:4u) || response[0]!=3 ||
           response[1]!=(p==Probe::Expiry?4:2)) {fault("PASSIVE_PROBE_RESPONSE",&v);return;}
       const uint16_t raw=uint16_t(response[2])<<8|response[3];
       if(p==Probe::ActivationMode) {
@@ -437,10 +492,11 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
         }
         activation_watchdog_=raw;activation_countdown_at_=last_raw_=t;
       } else {
-        expiry_probe_mode_=raw;
-        expiry_probe_watchdog_=uint16_t(response[4])<<8|response[5];
-        expiry_probe_read_at_=t;
-        if(raw!=0) {fault("EXPIRY_MODE_MISMATCH",&v);return;}
+        // The monitor increments the counter on TX. Its matched words
+        // are published after this callback and checked on the next tick.
+        if(!check_.record(t,v.request_counter,raw,uint16_t(response[4])<<8|response[5])) {
+          fault("RETURN_MODE_OR_ID_MISMATCH",&v);return;
+        }
       }
       probe_=Probe::None;expiry_probe_pending_=busy_=wire_sent_=false;
       return;
@@ -460,7 +516,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     if (physical_zero_ && zero_ticket_ && expiry_until_ &&
         sequence_.phase()==Phase::ZeroObservation) {
       // Exact final activation write ACK, NOT a raw/effect confirmation.
-      // No write authority after this point. Independent passive FC03s
+      // Entry authority ends here. Independent activation FC03s
       // must finish before the candidate watchdog interval and original bound.
       if(!sequence_.observe_expiry()) {fault();return;}
       activation_until_=std::min(expiry_until_,t+uint64_t(plan_.watchdog)*1000);
@@ -472,7 +528,6 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     if(handover_retired_ && busy_ && !wire_sent_ && pending_ && zero_ticket_ &&
        expiry_probe_pending_ && sequence_.phase()==Phase::ExpiryObservation &&
        passive_probe_matches(addr,request)) {
-      if(probe_==Probe::Expiry) expiry_probe_attempted_=false;
       probe_=Probe::None;handover_retired_=busy_=expiry_probe_pending_=false;
       return;
     }
@@ -513,15 +568,14 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   Time last_raw_{}, expiry_until_{}, issued_expiry_until_{};
   uint16_t issued_watchdog_{};
   bool busy_{},wire_sent_{},first_{},zero_ticket_{},zero_effect_seen_{};
-  bool probe_expiry_{},physical_zero_{},expiry_probe_attempted_{},expiry_probe_pending_{},handover_retired_{};
+  bool probe_expiry_{},physical_zero_{},expiry_probe_pending_{},handover_retired_{};
   Probe probe_{Probe::None};
   Time activation_until_{},activation_mode_at_{},activation_countdown_at_{};
   uint16_t activation_watchdog_{};
 #ifdef USE_HOST
   unsigned host_handover_retire_count_{};
 #endif
-  Time expiry_probe_read_at_{};
-  uint16_t expiry_probe_mode_{},expiry_probe_watchdog_{};
+  ReturnCheck check_{};
   const char *first_fault_reason_{},*first_fault_provider_reason_{};
   Time first_fault_at_{},first_fault_deadline_{},first_fault_source_until_{},first_fault_policy_until_{},
        first_fault_completion_ms_{};

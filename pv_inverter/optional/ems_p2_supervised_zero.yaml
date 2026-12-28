@@ -1,4 +1,4 @@
-# Explicit supervised P2a only. Requires exact M1c overlay, remote API,
+# Supervised zero-only with separate watchdog and explicit exit arms. Requires exact M1c overlay, remote API,
 # timing monitor, watchdog, readbacks and observation package. No boot arming.
 remote_m1e:
   id: ems_remote_receiver
@@ -32,10 +32,12 @@ remote_m1e:
 script:
   - id: ems_p2_native_preflight
     mode: single
+    parameters:
+      explicit_exit: bool
     then:
       - if:
           condition:
-            lambda: return id(ems_remote_receiver).p2_begin_preflight();
+            lambda: return id(ems_remote_receiver).p2_begin_preflight(explicit_exit);
           then:
             - modbus_client.read_holding_registers:
                 modbus_id: ${ems_monitor_hub}
@@ -99,7 +101,16 @@ button:
     name: "EMS P2 Arm - HMI TOU confirmed"
     entity_category: config
     on_press:
-      - script.execute: ems_p2_native_preflight
+      - script.execute:
+          id: ems_p2_native_preflight
+          explicit_exit: false
+  - platform: template
+    name: "EMS P2 Arm Explicit Exit - HMI TOU confirmed"
+    entity_category: config
+    on_press:
+      - script.execute:
+          id: ems_p2_native_preflight
+          explicit_exit: true
   - platform: template
     name: "EMS P2 Reset Preflight"
     entity_category: config

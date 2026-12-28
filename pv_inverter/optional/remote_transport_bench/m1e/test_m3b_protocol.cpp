@@ -14,6 +14,40 @@ static void ack(Sequence &s,uint16_t reg,uint16_t value,bool write,bool countdow
 }
 static void pair(Sequence &s,uint16_t reg,uint16_t value){ack(s,reg,value,true);ack(s,reg,value,false);}
 int main() {
+  using Step=ReturnCheck::Step;
+  // Replay the 28 Dec field boundary. First read still 1 and unchanged
+  // 1101. A later 0 outside the agreed endpoint can never pass the trial.
+  ReturnCheck field;
+  auto poll=[&](uint64_t t) {return field.next(t,366181,60,581338,3000,true);};
+  assert(poll(426180)==Step::Wait && poll(426260)==Step::Read);
+  assert(field.record(426260,2992,1,60));
+  assert(poll(426261)==Step::Wait && poll(431260)==Step::Read);
+  assert(!field.record(431260,2992,0,60));
+  assert(poll(581338)==Step::Expired && poll(711275)==Step::Expired);
+  assert(field.record(711275,4993,0,60) && poll(711276)==Step::Expired);
+  ReturnCheck delayed;
+  assert(delayed.record(426260,2992,1,60) && delayed.record(431300,3041,0,60));
+  assert(delayed.next(431301,366181,60,581338,3000,true)==Step::Confirm);
+  assert(delayed.next(451300,366181,60,581338,3000,true)==Step::Read);
+  assert(!delayed.record(451320,3101,1,60)); // no relapse after 0
+  assert(!delayed.record(451330,3102,2,60)); // wrong remote mode
+  ReturnCheck off;off.explicit_exit=true;
+  assert(off.next(406664,366181,60,581338,3000,false)==Step::Wait);
+  assert(off.next(406664,366181,60,581338,3000,true)==Step::Read);
+  assert(off.record(407000,2880,1,60));
+  assert(off.next(407001,366181,60,581338,3000,true)==Step::Disable);
+  off.sent=true;off.reads_before_off=off.reads;
+  assert(off.next(407002,366181,60,581338,3000,true)==Step::Wait);
+  assert(!off.record(407003,2881,0,60)); // response without ACK
+  off.acknowledged=true;
+  assert(off.next(407004,366181,60,581338,3000,true)==Step::Read);
+  assert(off.record(407005,2882,1,60));
+  assert(off.next(407006,366181,60,581338,3000,true)==Step::Wait);
+  assert(off.next(412005,366181,60,581338,3000,true)==Step::Read);
+  assert(off.record(412100,2890,0,60));
+  assert(off.next(412101,366181,60,581338,3000,true)==Step::Confirm);
+  assert(!off.already_native);
+  std::puts("P2 FIELD REPLAY, delayed native, immutable cutoff, explicit exit PASS");
   assert(!physical_arm_open(999,1000));
   assert(physical_arm_open(1000,1000));
   assert(physical_arm_open(30999,1000));
