@@ -89,6 +89,51 @@ int main() {
     assert(current && current->magnitude*15==345);
     assert(!encode(0,500,120,50,80,60) && !encode(-500,500,120,50,80,60));
   }
+  // P3 discharge-first: no charge Plan conversion, no hardware execution.
+  {
+    auto discharge=[](double goal,double sink,double dcl,double cap,double v,double soc,double reserve) {
+      return encode_discharge_candidate(goal,sink,dcl,cap,v,soc,reserve);
+    };
+    const auto full=discharge(500,500,255,120,50,67,30);
+    assert(full && full->candidate_word()==33 && full->requested_dc_w()==495);
+    assert(discharge(900,2000,255,120,50,67,30)->requested_dc_w()==495);
+    assert(discharge(500,400,255,120,50,67,30)->requested_dc_w()==390);
+    assert(discharge(500,500,7,120,50,67,30)->requested_dc_w()==345);
+    assert(discharge(500,500,255,7,50,67,30)->requested_dc_w()==345);
+    assert(!discharge(500,0,255,120,50,67,30));
+    assert(!discharge(500,500,0,120,50,67,30));
+    assert(!discharge(500,500,255,0,50,67,30));
+    assert(!discharge(500,500,255,120,0,67,30));
+    assert(!discharge(500,500,255,120,50,30,30));
+    assert(!discharge(500,500,255,120,50,29,30));
+    assert(!discharge(500,500,255,120,50,NAN,30));
+    assert(!discharge(NAN,500,255,120,50,67,30));
+    assert(!discharge(-500,500,255,120,50,67,30));
+    assert(!discharge(500,14.99,255,120,50,67,30));
+    // Same sequence and typed RTU framing, without live admission.
+    Sequence candidate;
+    assert(!candidate.begin_discharge_candidate(DischargeCandidate{34},60,800));
+    assert(candidate.begin_discharge_candidate(*full,60,800));
+    pair(candidate,1101,60);pair(candidate,1104,1);
+    ack(candidate,1105,2,false);ack(candidate,1110,800,false);
+    pair(candidate,1109,0);pair(candidate,1100,1);ack(candidate,1101,60,false,true);
+    assert(candidate.phase()==Phase::ZeroObservation && !candidate.next());
+    assert(!candidate.renew(Plan{60,800,33}) && !candidate.refresh_zero_once());
+    assert(candidate.zero_observed());pair(candidate,1109,33);
+    assert(candidate.phase()==Phase::EffectObservation && !candidate.next());
+    assert(candidate.effect_observed() && !candidate.renew(Plan{60,800,33}));
+    assert(candidate.exit());pair(candidate,1100,0);
+    assert(candidate.phase()==Phase::NativeObservation && !candidate.next());
+    assert(candidate.native_observed());
+    assert(!candidate.begin_discharge_candidate(*full,60,800));
+    assert(!candidate.begin_zero(60,800));
+    assert(!candidate.begin(Plan{60,800,33}));
+    Sequence ambiguous;
+    assert(ambiguous.begin_discharge_candidate(*full,60,800));
+    ambiguous.fault();
+    assert(!ambiguous.next() && !ambiguous.begin_discharge_candidate(*full,60,800));
+    std::puts("P3 DISCHARGE CANDIDATE PASS: fixed cap, sink, current ceilings and reserve; no physical admission");
+  }
   auto p=encode(1000,902,18,50,89.99,10);
   assert(p && p->magnitude==60 && p->soc==899 && p->charge_word()==65476);
   auto q=encode(939,900,15,50,90,10); assert(q && q->magnitude==50);
