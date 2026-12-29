@@ -89,6 +89,37 @@ int main() {
     assert(current && current->magnitude*15==345);
     assert(!encode(0,500,120,50,80,60) && !encode(-500,500,120,50,80,60));
   }
+  // P3 typed identity and immutable three receiver deadlines. Same
+  // provider must qualify both packs and the DC sink before every frame.
+  {
+    using namespace ems_remote_fixture;
+    DischargeRequest q{{{111,1,{111,1,123,{1,2,3,4,5}},90000},1},
+                       500000,80000,1000,180000,301000};
+    assert(q.valid() && q.entry_fits(1000,3000) && !q.entry_fits(87000,3000));
+    assert(q.stop_fits(176999,3000) && !q.stop_fits(177000,3000));
+    assert(q.confirmation_fits(300999) && !q.confirmation_fits(301000));
+    auto bad=q;bad.finish_by_ms=301001;assert(!bad.valid());
+    bad=q;bad.identity.sequence=2;assert(!bad.valid());
+    bad=q;bad.requested_discharge_mw=500001;assert(!bad.valid());
+    DischargeEvidence e{};
+    e.bound=q;e.context.scope=q.identity.ticket.scope;
+    e.context.authorized=e.context.checks_ok=e.context.local_ok=e.context.owner_clear=true;
+    e.context.native_baseline=e.context.transport_drained=true;e.context.mode=Mode::Native;
+    e.context.policy_until=90000;e.context.observations_until=13000;
+    e.sink_dc_w=600;e.dcl_a=120;e.native_discharge_cap_a=120;e.voltage_floor_v=50;
+    e.pack1_soc=45;e.pack2_soc=44;e.reserve_soc=30;e.watchdog=60;e.unchanged_soc_raw=800;
+    Sequence s;assert(!s.begin_discharge_trial(q,e,1000,3000));
+    e.approved=e.correlated=e.current=true;
+    assert(s.begin_discharge_trial(q,e,1000,3000));
+    assert(s.discharge_entry_allowed(e,1000,3000));
+    assert(!s.begin_discharge_trial(q,e,1000,3000));
+    auto invalid=e;invalid.pack2_soc=30;assert(!s.discharge_entry_allowed(invalid,1000,3000));
+    invalid=e;invalid.current=false;assert(!s.discharge_entry_allowed(invalid,1000,3000));
+    invalid=e;invalid.sink_dc_w=400;assert(!s.discharge_entry_allowed(invalid,1000,3000));
+    invalid=e;invalid.bound.stop_by_ms=180001;assert(!s.discharge_entry_allowed(invalid,1000,3000));
+    invalid=e;invalid.bound.identity.ticket.boot=112;assert(!s.discharge_entry_allowed(invalid,1000,3000));
+    assert(!s.discharge_entry_allowed(e,10000,3000));
+  }
   // P3 discharge-first: no charge Plan conversion, no hardware execution.
   {
     auto discharge=[](double goal,double sink,double dcl,double cap,double v,double soc,double reserve) {
