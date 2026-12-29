@@ -194,6 +194,16 @@ inline bool baseline_values(const Frame &f) {
   return baseline_current(f.rows[0].value) && baseline_current(f.rows[12].value) &&
          f.rows[24].value<=10 && f.rows[25].value<=10 && f.rows[26].value<=10;
 }
+// Read-only explanation for commissioning. Keep baseline_values and all
+// authoritative checks unchanged, including pending-frame vetoes.
+inline const char *baseline_block_reason(const Frame &f) {
+  if(!baseline_current(f.rows[0].value)) return "P3_BASELINE_PACK1_CURRENT";
+  if(!baseline_current(f.rows[12].value)) return "P3_BASELINE_PACK2_CURRENT";
+  if(f.rows[24].value>10) return "P3_BASELINE_P1_L1";
+  if(f.rows[25].value>10) return "P3_BASELINE_P1_L2";
+  if(f.rows[26].value>10) return "P3_BASELINE_P1_L3";
+  return nullptr;
+}
 inline bool baseline_in_bounds(const SourceWindow &w) {
   return w.current && baseline_values(w.frame);
 }
