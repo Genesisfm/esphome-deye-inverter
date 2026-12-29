@@ -602,6 +602,7 @@ class Runtime final : public esphome::Component {
   }
   void reply(JsonObject root,bool accepted,const char *reason) {
     root["version"]=1;
+    root["p3_status_supported"]=true;
     root["accepted"]=accepted; // semantic response, transport success is not effect
     root["reason"]=reason;
     root["boot"]=std::to_string(boot_);
