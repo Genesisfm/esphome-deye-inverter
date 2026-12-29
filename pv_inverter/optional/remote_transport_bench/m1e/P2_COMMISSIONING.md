@@ -346,3 +346,10 @@ without defeating the existing anti-export or reserve protections. Charge
 limits are not a discharge-power ceiling. The charge PTY regression
 remains useful for unintended-direction and existing candidate behavior.
 No physical discharge trial is enabled by this PR.
+
+The shared Sequence now also has a candidate-only discharge entry: keep mode 2
+and the existing SOC word, prove zero before queuing the candidate discharge
+word, no renewal, explicit mode-off followed by native observation, one use.
+The calls are exercised by the pure C++ regression only. The physical Driver
+does not call this new method or accept the DischargeCandidate type. Mode 2
+nonzero behavior and actual reserve enforcement are still unproven.

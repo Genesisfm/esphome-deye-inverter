@@ -157,20 +157,32 @@ class Sequence {
   Phase phase() const {return phase_;}
   const Op *next() const {return index_<size_?&ops_[index_]:nullptr;}
   bool begin(const Plan &p) {
-    if (phase_!=Phase::Locked || !p.valid()) return false;
+    if (phase_!=Phase::Locked || !p.valid() || discharge_used_) return false;
     return stage(p,false);
+  }
+  // Candidate sequence only; no receiver/API admission currently exists.
+  // Reuse activation-last and unchanged native mode-2/SOC readbacks.
+  // The actual nonzero mode-2 behavior must still be measured.
+  bool begin_discharge_candidate(const DischargeCandidate &d,uint16_t watchdog,uint16_t unchanged_soc) {
+    if (phase_!=Phase::Locked || discharge_used_ || !d.magnitude || d.requested_dc_w()>500)
+      return false;
+    const Plan p{watchdog,unchanged_soc,d.magnitude};
+    if (!p.valid() || !stage(p,false,false,true)) return false;
+    discharge_candidate_=discharge_used_=true;
+    return true;
   }
   // P2 only: explicit zero-demand entry. The existing production encoder
   // still rejects zero. This sequence does not grant physical admission;
   // the qualified commissioning caller must provide independent evidence.
   bool begin_zero(uint16_t watchdog,uint16_t soc,bool physical=false) {
-    if (phase_!=Phase::Locked || watchdog<10 || watchdog>18000 || !soc || soc>1000) return false;
+    if (phase_!=Phase::Locked || watchdog<10 || watchdog>18000 || !soc || soc>1000 || discharge_used_) return false;
     return stage(Plan{watchdog,soc,0},true,physical);
   }
   bool zero_observed() {
     if (phase_!=Phase::ZeroObservation) return false;
     if (zero_only_) { reset(Phase::ZeroHold); return true; }
-    reset(Phase::Charge); pair(1109,plan_.charge_word()); return true;
+    // Phase::Charge is the existing internal nonzero-setpoint phase.
+    reset(Phase::Charge); pair(1109,discharge_candidate_?plan_.magnitude:plan_.charge_word()); return true;
   }
   // Optional single, separately observed refresh during a zero-only trial.
   // Never generated automatically by a poll or tick.
@@ -196,7 +208,7 @@ class Sequence {
     reset(Phase::Active); return true;
   }
   bool renew(const Plan &p) {
-    if (zero_only_ || phase_!=Phase::Active || !p.valid() || p.watchdog!=plan_.watchdog) return false;
+    if (zero_only_ || discharge_candidate_ || phase_!=Phase::Active || !p.valid() || p.watchdog!=plan_.watchdog) return false;
     reset(Phase::Renew);
     if (p.soc!=plan_.soc) pair(1110,p.soc);
     if (p.magnitude!=plan_.magnitude) pair(1109,p.charge_word());
@@ -232,13 +244,13 @@ class Sequence {
   }
   void fault(){reset(Phase::Fault);}
  private:
-  bool stage(const Plan &p,bool zero_only,bool physical=false) {
-    plan_=p; zero_only_=zero_only; refreshed_=false; reset(Phase::Entry);
+  bool stage(const Plan &p,bool zero_only,bool physical=false,bool keep_profile=false) {
+    plan_=p; zero_only_=zero_only; refreshed_=false; discharge_candidate_=false; reset(Phase::Entry);
     pair(1101,p.watchdog); pair(1104,1);
     // Own installation readback and community Power Control=2. P2a keeps
     // that setting and the existing SOC word untouched, independently reads
     // both before enabling. No assumption of verified mode-5/SOC behavior.
-    if (physical) {read(1105,2);read(1110,p.soc);}
+    if (physical || keep_profile) {read(1105,2);read(1110,p.soc);}
     else {pair(1105,5);pair(1110,p.soc);}
     pair(1109,0);
     // Physical P2: final write ACK ends entry authority. The identical
@@ -254,7 +266,7 @@ class Sequence {
   std::array<Op,16> ops_{};
   size_t index_{},size_{};
   Plan plan_{};
-  bool zero_only_{}, refreshed_{};
+  bool zero_only_{}, refreshed_{}, discharge_candidate_{}, discharge_used_{};
   Phase phase_{Phase::Locked};
 };
 } // namespace ems_m3b

@@ -110,6 +110,28 @@ int main() {
     assert(!discharge(NAN,500,255,120,50,67,30));
     assert(!discharge(-500,500,255,120,50,67,30));
     assert(!discharge(500,14.99,255,120,50,67,30));
+    // Same sequence and typed RTU framing, without live admission.
+    Sequence candidate;
+    assert(!candidate.begin_discharge_candidate(DischargeCandidate{34},60,800));
+    assert(candidate.begin_discharge_candidate(*full,60,800));
+    pair(candidate,1101,60);pair(candidate,1104,1);
+    ack(candidate,1105,2,false);ack(candidate,1110,800,false);
+    pair(candidate,1109,0);pair(candidate,1100,1);ack(candidate,1101,60,false,true);
+    assert(candidate.phase()==Phase::ZeroObservation && !candidate.next());
+    assert(!candidate.renew(Plan{60,800,33}) && !candidate.refresh_zero_once());
+    assert(candidate.zero_observed());pair(candidate,1109,33);
+    assert(candidate.phase()==Phase::EffectObservation && !candidate.next());
+    assert(candidate.effect_observed() && !candidate.renew(Plan{60,800,33}));
+    assert(candidate.exit());pair(candidate,1100,0);
+    assert(candidate.phase()==Phase::NativeObservation && !candidate.next());
+    assert(candidate.native_observed());
+    assert(!candidate.begin_discharge_candidate(*full,60,800));
+    assert(!candidate.begin_zero(60,800));
+    assert(!candidate.begin(Plan{60,800,33}));
+    Sequence ambiguous;
+    assert(ambiguous.begin_discharge_candidate(*full,60,800));
+    ambiguous.fault();
+    assert(!ambiguous.next() && !ambiguous.begin_discharge_candidate(*full,60,800));
     std::puts("P3 DISCHARGE CANDIDATE PASS: fixed cap, sink, current ceilings and reserve; no physical admission");
   }
   auto p=encode(1000,902,18,50,89.99,10);
