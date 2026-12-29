@@ -81,6 +81,57 @@ inline const char *native_gate_reason(const NativeInputs &n) {
   if(n.bus[4]) return "MODBUS_MISMATCH";
   return nullptr;
 }
+// An operator-requested maintenance restart is bound to the completed P2
+// session. Never restart from a previously observed word. One new read only.
+struct RestartProbe {
+  uint64_t started{}, floor{}, prior{}, request{}, reply_at{};
+  bool used{}, active{};
+  const char *reason{"NOT_REQUESTED"};
+  bool open(uint64_t now) const {
+    return active && now>=started && now-started<NativePreflight::timeout_ms;
+  }
+  bool fail(const char *why) {
+    if(active) {active=false;reason=why;}
+    return false;
+  }
+  // Status polling never reserves a probe or changes a refusal reason.
+  bool ready(const NativeInputs &n,bool permitted) const {
+    return !used && !active && permitted && !native_gate_reason(n) &&
+           n.remote[1] && n.remote[2] && n.remote[0]==0 && n.remote[2]<=n.bus[0] &&
+           (!n.bus[5] || n.bus[7]==3 || n.bus[7]==4);
+  }
+  bool begin(uint64_t now,const NativeInputs &n,uint64_t boot,uint64_t session,
+             uint64_t expected_boot,uint64_t expected_session,bool permitted) {
+    if(used) return false;
+    if(!boot || !session || expected_boot!=boot || expected_session!=session || !ready(n,permitted)) {
+      reason="RESTART_DENIED";return false;
+    }
+    started=now;floor=n.bus[0];prior=n.remote[2];
+    active=used=true;reason="READING_1100";return true;
+  }
+  // In the pinned driver the action's callback precedes publication of
+  // the monitor's FC03. Capture its exact current TX ID, not a later poll.
+  void response(uint64_t now,const NativeInputs &n,uint16_t raw) {
+    if(!open(now) || request || raw!=0 || n.remote[0]!=0 || n.remote[2]!=prior ||
+       !n.bus[5] || n.bus[7]!=3 || n.bus[6]<started || n.bus[6]>now ||
+       n.bus[0]<=floor || n.bus[21]>floor) {
+      fail("RESTART_READ_REJECTED");return;
+    }
+    request=n.bus[0];reply_at=now;
+  }
+  bool consume(uint64_t now,const NativeInputs &n,bool permitted,bool idle) {
+    if(!active) return false;
+    if(!open(now)) return fail("RESTART_TIMEOUT");
+    if(!permitted || native_gate_reason(n) || n.bus[21]>floor || n.remote[0]!=0 ||
+       n.remote[2]!=(request?request:prior)) return fail("RESTART_CONFLICT");
+    if(!request) return false;
+    const auto stamp=n.remote[1];
+    if(!stamp || stamp-1<reply_at || stamp-1>now || request>n.bus[0])
+      return fail("RESTART_UNCORRELATED");
+    if(!idle || n.bus[5]) return false;
+    active=false;reason="RESTART_CONFIRMED";return true;
+  }
+};
 struct Role { const char *name; const char *unit; double min,max; int kind; };
 inline constexpr std::array<Role,27> roles{{
   {"pack1_current","A",-400,400.0,0},

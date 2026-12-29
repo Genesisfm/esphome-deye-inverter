@@ -273,3 +273,32 @@ Field #388: entry FC03 1110 was never sent although source/policy were current a
 The existing immutable passive endpoint is 240 s from ARM. The zero-only physical entry ticket ends once, at that endpoint minus two watchdog intervals (activation readback and subsequent countdown), one configured frame completion and the existing 12 s observation window for native evidence. With 60 s watchdog and 3 s configured completion this gives 105 s from ARM for the entire entry. The separate 30 s ARM still gates both prepare and submit; all current BMS/P1/heartbeat/source checks, exact correlations, configured frame cutoff and 240 s passive / 300 s independent total stop window remain. No renewal, replay, timeout shortening, additional writes, or positive physical authority. Entry still ends at correlated final FC16 ACK; only existing three passive reads and independent proof follow. Mode-2 and SOC word are only read as previously. Host tests use actual isolated encrypted API + RTU with per-frame 1.35 s response delay, 600 ms turnaround, ongoing 5 s source reports, full activation and expiry, plus a missing-response test. The tests do not establish physical firmware watchdog semantics or field success.
 
 Review: Deye MODBUS RTU register map (https://download.axilogi.com/DEYE/Other/MODBUS_RTU.pdf#page=41), Modbus serial line single in-flight request/configured response timeout (https://www.modbus.org/docs/Modbus_over_serial_line_V1.pdf), ESPHome turnaround and send-wait distinction (https://esphome.io/components/modbus/), HACS public remote-control implementation (https://github.com/mk-devs/deye-modbus-ha-mk), and Tweakers real-user report (https://gathering.tweakers.net/forum/list_messages/2177594/70). The forum reports staging watchdog/side/mode/setpoint then activation last; the HACS README suggests mode first, so these experiences do not prove identical device firmware behavior. We keep the previously verified installation-specific activation-last zero-only sequence and 60 s watchdog. No forum claim is a hardware safety release.
+
+## Maintenance after a completed physical P2 session (#388)
+
+Only the supervised package exposes `ems_remote_p2_restart` (two canonical
+nonzero decimal strings `expected_boot`, `expected_session`, no response).
+There is no general reset service or restart button. The EMS must first
+verify its own durable owner is clear, the matching trial completed,
+native TOU and actual power are normal, and the operator consents. The
+receiver has no access to the EMS database. Local native API clients
+retain access to this guarded action and must be trusted accordingly.
+
+The receiver advertises `p2_arm.restart_supported` for discovery and
+`p2_arm.restart_ready` for current local eligibility. Polling status while
+the baseline settles does not consume an attempt. Eligibility is checked
+again at delivery and before reboot. The EMS must still verify ownership,
+consent and session. A successful request for the same completed session
+permits a single FC03/1100. Prior
+raw 0, old identity, a lost callback, a busy or cancelled session, or an
+ambiguous reply cannot trigger a restart. The terminal proof requires
+zero evidence, operator TOU confirmation, a subsequent native response and
+the exact accepted session. Explicit exit also requires sent and acknowledged
+OFF. Existing pack/P1 baseline, heartbeat, limits, relay and transport
+checks apply throughout the restart check. A new conflicting observation,
+intervening non-read request or timeout invalidates the probe. No retries,
+no inverter writes and no reset of a fault. `p2_arm.restart_reason` reports
+a refusal or the requested read. Missing API replies are not confirmation.
+Verify a changed ESP boot, clean locked state and normal installation
+before any new supervised action. This maintenance restart is never proof
+of fallback during interruption of an active session.

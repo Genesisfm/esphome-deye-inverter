@@ -45,6 +45,10 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
        probe_expiry_(probe_expiry),physical_zero_(physical_zero) {}
   Phase phase() const {return sequence_.phase();}
   bool available() const {return bool(provider_);}
+  bool maintenance_idle() const {
+    return physical_zero_ && zero_ticket_ && phase()==Phase::ExpiryObserved &&
+           !pending_ && !busy_ && !wire_sent_ && !expiry_probe_pending_ && !sequence_.next();
+  }
 #ifdef USE_HOST
   // Host-only deterministic injection of the queue/pre-wire interleaving.
   bool host_entry_queued_not_sent() const {
