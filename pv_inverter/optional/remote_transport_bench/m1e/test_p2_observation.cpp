@@ -56,18 +56,28 @@ int main() {
     n.bus[0]=100;n.remote[1]=101;n.remote[2]=91;
     constexpr uint64_t boot=18446744073709551614ULL, session=1706298240556615431ULL;
     RestartProbe probe;
+    const auto *initial_reason=probe.reason;
+    assert(!probe.ready(n,false)); // current baseline not yet qualified
+    n.heartbeat_age=15000;assert(!probe.ready(n,true));
+    n.heartbeat_age=100;n.bus[5]=1;n.bus[7]=16;assert(!probe.ready(n,true));
+    n.bus[7]=3;assert(probe.ready(n,true));
+    n.bus[5]=0;assert(probe.ready(n,true));
+    assert(!probe.used && !probe.active && probe.reason==initial_reason);
     assert(!probe.begin(1000,n,boot,session,0,session,true));
     assert(!probe.begin(1000,n,boot,session,boot-1,session,true));
     assert(!probe.begin(1000,n,boot,session,boot,session-1,true));
     assert(!probe.begin(1000,n,boot,session,boot,session,false)); // active or cancelled
-    n.remote[0]=1;assert(!probe.begin(1000,n,boot,session,boot,session,true));
-    n.remote[0]=0;
+    n.remote[0]=1;assert(!probe.ready(n,true));
+    assert(!probe.begin(1000,n,boot,session,boot,session,true));
+    n.remote[0]=0;assert(probe.ready(n,true));
     assert(probe.begin(1000,n,boot,session,boot,session,true));
+    assert(!probe.ready(n,true));
     assert(!probe.begin(1001,n,boot,session,boot,session,true));
     assert(!probe.consume(1002,n,true,true)); // cached 0
     auto timeout=probe, failed=probe;
     assert(!timeout.consume(11000,n,true,true) && !timeout.active);
     failed.fail("ERROR");
+    assert(!failed.ready(n,true) && !timeout.ready(n,true));
     assert(!failed.begin(1003,n,boot,session,boot,session,true));
     n.bus[0]=103;n.bus[5]=1;n.bus[6]=1100;n.bus[7]=3;
     auto wrong=probe;

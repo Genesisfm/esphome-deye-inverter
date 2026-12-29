@@ -284,8 +284,12 @@ native TOU and actual power are normal, and the operator consents. The
 receiver has no access to the EMS database. Local native API clients
 retain access to this guarded action and must be trusted accordingly.
 
-Availability is advertised by `p2_arm.restart_supported`. A successful
-request for the same completed session permits a single FC03/1100. Prior
+The receiver advertises `p2_arm.restart_supported` for discovery and
+`p2_arm.restart_ready` for current local eligibility. Polling status while
+the baseline settles does not consume an attempt. Eligibility is checked
+again at delivery and before reboot. The EMS must still verify ownership,
+consent and session. A successful request for the same completed session
+permits a single FC03/1100. Prior
 raw 0, old identity, a lost callback, a busy or cancelled session, or an
 ambiguous reply cannot trigger a restart. The terminal proof requires
 zero evidence, operator TOU confirmation, a subsequent native response and

@@ -94,13 +94,16 @@ struct RestartProbe {
     if(active) {active=false;reason=why;}
     return false;
   }
+  // Status polling never reserves a probe or changes a refusal reason.
+  bool ready(const NativeInputs &n,bool permitted) const {
+    return !used && !active && permitted && !native_gate_reason(n) &&
+           n.remote[1] && n.remote[2] && n.remote[0]==0 && n.remote[2]<=n.bus[0] &&
+           (!n.bus[5] || n.bus[7]==3 || n.bus[7]==4);
+  }
   bool begin(uint64_t now,const NativeInputs &n,uint64_t boot,uint64_t session,
              uint64_t expected_boot,uint64_t expected_session,bool permitted) {
     if(used) return false;
-    if(!boot || !session || expected_boot!=boot || expected_session!=session ||
-       !permitted || native_gate_reason(n) || !n.remote[1] || !n.remote[2] ||
-       n.remote[0]!=0 || n.remote[2]>n.bus[0] ||
-       (n.bus[5] && n.bus[7]!=3 && n.bus[7]!=4)) {
+    if(!boot || !session || expected_boot!=boot || expected_session!=session || !ready(n,permitted)) {
       reason="RESTART_DENIED";return false;
     }
     started=now;floor=n.bus[0];prior=n.remote[2];

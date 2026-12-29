@@ -79,6 +79,16 @@ int main() {
   assert(!encode(1000,1000,30,50,101,10));
   assert(!encode(1000,1000,30,50,90,65535));
   assert(!encode(NAN,1000,30,50,90,10));
+  // Pure candidate arithmetic with a synthetic 50 V floor. No activation.
+  {
+    const auto target=encode(500,500,120,50,80,60);
+    assert(target && target->magnitude*15==495 && target->soc==800 && target->watchdog==60);
+    const auto grid=encode(500,400,120,50,80,60);
+    const auto current=encode(500,500,7,50,80,60);
+    assert(grid && grid->magnitude*15==390);
+    assert(current && current->magnitude*15==345);
+    assert(!encode(0,500,120,50,80,60) && !encode(-500,500,120,50,80,60));
+  }
   auto p=encode(1000,902,18,50,89.99,10);
   assert(p && p->magnitude==60 && p->soc==899 && p->charge_word()==65476);
   auto q=encode(939,900,15,50,90,10); assert(q && q->magnitude==50);

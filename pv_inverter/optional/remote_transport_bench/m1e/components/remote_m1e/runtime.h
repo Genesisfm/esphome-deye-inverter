@@ -563,6 +563,7 @@ class Runtime final : public esphome::Component {
       arm["preflight_blocker"]=p2_preflight_block_;
       arm["reset_reason"]=p2_reset_reason_;
       arm["restart_supported"]=true;
+      arm["restart_ready"]=false;
       arm["restart_reason"]=restart_.reason;
       arm["reset_available"]=p2_reset_permitted() && p2_preflight_.begun &&
                              !p2_preflight_.active && p2_preflight_.mask==7;
@@ -572,6 +573,7 @@ class Runtime final : public esphome::Component {
       readiness["reason"]=ready_reason?ready_reason:"READY";
       if(p2_inputs_) {
         const auto n=p2_inputs_();
+        arm["restart_ready"]=restart_.ready(n,p2_restart_permitted(n,t));
         readiness["cap108_a"]=n.cap108;readiness["cap109_a"]=n.cap109;readiness["cap128_a"]=n.cap128;
         readiness["bus_unpaired"]=std::to_string(n.bus[2]);
         readiness["bus_exceptions"]=std::to_string(n.bus[3]);
