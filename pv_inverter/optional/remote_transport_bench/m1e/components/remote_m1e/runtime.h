@@ -244,6 +244,8 @@ class Runtime final : public esphome::Component {
                      std::string_view(expiry_case).starts_with("physical")),
                    expiry_case && std::string_view(expiry_case).starts_with("physical"));
     if (!candidate_->confirm_native()) candidate_->revoke();
+    if(std::getenv("EMS_P3_DISCHARGE_CASE"))
+      candidate_->set_discharge_provider([this](const ems_m3b::DischargeRequest &r){return host_discharge_evidence(r);});
 #else
     device_=std::make_unique<BenchRemoteDevice>(hub_,source_,boot_,true);
     if (!device_->confirm_native(true)) device_->revoke();
@@ -405,6 +407,75 @@ class Runtime final : public esphome::Component {
       local_evidence_(local,true);
     }
     bound_status(root);
+  }
+  // Separate P3 API; no direction alias to the P2 or grid-charge actions.
+  void discharge_status(JsonObject root) {
+    reply(root,true,"STATUS");
+#ifdef EMS_M3B_FENCED_DRIVER
+    root["p3_provider"]=candidate_ && candidate_->discharge_available();
+    root["p3_effect_observed"]=candidate_ && candidate_->discharge_effect_seen();
+    root["p3_native_observed"]=candidate_ && candidate_->discharge_native_seen();
+    if(candidate_ && candidate_->discharge_request()) {
+      const auto &r=*candidate_->discharge_request();
+      root["p3_started_ms"]=std::to_string(r.started_ms);
+      root["p3_stop_by_ms"]=std::to_string(r.stop_by_ms);
+      root["p3_finish_by_ms"]=std::to_string(r.finish_by_ms);
+    }
+#else
+    root["p3_provider"]=false;
+#endif
+    // Keep this separate from P2's 4096-byte status.
+    bound_status(root);
+  }
+  template<class S,class V> void prepare_discharge(JsonObject root,const S &owner,const S &gen,
+                                                   const S &session,const V &revisions) {
+    Scope scope{};
+    if(!decode_scope(owner,gen,session,revisions,scope)) return reply(root,false,"INVALID_SCOPE");
+#if defined(USE_HOST) && defined(EMS_M3B_FENCED_DRIVER)
+    if(!candidate_ || !candidate_->discharge_available() || !(scope==source_.sample().context.scope))
+      return reply(root,false,"P3_PROVIDER_NOT_QUALIFIED");
+    const auto t=esphome::millis_64();
+    // Only the isolated host provider creates this synthetic arm/budget.
+    ems_m3b::DischargeRequest proposed{{{boot_,1,scope,t+30000},1},
+        500000,80000,t,t+45000,t+60000};
+    auto ticket=candidate_->issue_discharge(proposed);
+    reply_ticket(root,ticket);
+    if(ticket.valid()) {
+      root["p3_started_ms"]=std::to_string(proposed.started_ms);
+      root["p3_stop_by_ms"]=std::to_string(proposed.stop_by_ms);
+      root["p3_finish_by_ms"]=std::to_string(proposed.finish_by_ms);
+      root["requested_discharge_mw"]=proposed.requested_discharge_mw;
+      root["target_soc_milli_pct"]=proposed.target_soc_milli_pct;
+    }
+#else
+    // No physical source mapping in this build. Never turn API values
+    // into the locally qualified arm, sink or physical observation.
+    reply(root,false,"P3_PROVIDER_NOT_QUALIFIED");
+#endif
+  }
+  template<class S,class V> void submit_discharge(JsonObject root,const S &boot,const S &challenge,
+       const S &deadline,const S &sequence,const S &owner,const S &gen,const S &session,
+       const V &revisions,int32_t discharge_mw,int32_t soc,const S &started,
+       const S &stop_by,const S &finish_by,bool stop=false) {
+#ifdef EMS_M3B_FENCED_DRIVER
+    ems_m3b::DischargeRequest r{};auto &t=r.identity.ticket;
+    if(!decode_id(boot,t.boot) || t.boot!=boot_ || !decode_id(challenge,t.challenge) ||
+       !decode_id(deadline,t.deadline) || !decode_id(sequence,r.identity.sequence) ||
+       !decode_scope(owner,gen,session,revisions,t.scope) || discharge_mw<=0 || soc<=0 ||
+       !decode_id(started,r.started_ms,false) || !decode_id(stop_by,r.stop_by_ms) ||
+       !decode_id(finish_by,r.finish_by_ms))
+      return reply(root,false,"P3_INVALID_ENVELOPE");
+    r.requested_discharge_mw=uint32_t(discharge_mw);r.target_soc_milli_pct=uint32_t(soc);
+    if(!r.valid() || !candidate_ || !candidate_->discharge_available() ||
+       !(stop?candidate_->stop_discharge(r):candidate_->submit_discharge(r)))
+      return reply(root,false,"P3_NOT_ADMITTED");
+    if(!stop) accepted_request_=r.identity;
+    reply(root,true,stop?"STOP_REQUESTED":"QUEUED");
+    root["sequence"]=std::to_string(r.identity.sequence);
+    root["challenge"]=std::to_string(t.challenge);
+#else
+    reply(root,false,"P3_PROVIDER_NOT_QUALIFIED");
+#endif
   }
   template<class S,class V> void prepare(JsonObject root,const S &owner,const S &gen,
                                        const S &session,const V &revisions,bool zero=false) {
@@ -694,6 +765,30 @@ class Runtime final : public esphome::Component {
   }
   #endif
 #if defined(USE_HOST) && defined(EMS_M3B_FENCED_DRIVER)
+  ems_m3b::DischargeRuntimeEvidence host_discharge_evidence(const ems_m3b::DischargeRequest &r) {
+    using P=ems_m3b::Phase;
+    auto local=source_.sample();const auto t=local.now;
+    const auto phase=candidate_->phase();
+    if(phase!=candidate_last_phase_) {candidate_last_phase_=phase;candidate_phase_at_=t;}
+    ems_m3b::DischargeRuntimeEvidence v{};
+    auto &e=v.entry;
+    e.context=local.context;e.bound=r;
+    e.context.mode=(phase==P::Locked || phase==P::Entry || phase==P::NativeObservation)?Mode::Native:Mode::Remote;
+    e.context.policy_until=e.context.observations_until=r.finish_by_ms;
+    e.approved=e.current=e.correlated=local.correlation_proven;
+    e.sink_dc_w=600;e.dcl_a=e.native_discharge_cap_a=120;
+    e.voltage_floor_v=50;e.pack1_soc=45;e.pack2_soc=44;e.reserve_soc=30;
+    e.watchdog=10;e.unchanged_soc_raw=800;v.completion_ms=600;
+    v.stop_authorized=e.correlated;
+    if(t>candidate_phase_at_+150) {
+      v.observed_at=t;
+      v.zero_verified=phase==P::ZeroObservation;
+      v.effect_verified=phase==P::EffectObservation;
+      v.measured_discharge_w=v.effect_verified?495:0;
+      v.native_verified=phase==P::NativeObservation;
+    }
+    return v;
+  }
   ems_m3b::Evidence candidate_evidence(){
     using P=ems_m3b::Phase;using O=ems_m3b::Evidence::Observation;
     auto v=source_.sample();const auto t=v.now;
