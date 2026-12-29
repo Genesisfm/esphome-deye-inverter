@@ -55,6 +55,8 @@ jobs:
           /tmp/test_m3b_protocol
           g++ -std=c++20 -Wall -Wextra -Werror -I"$dir/components/remote_m1e" "$dir/test_p2_observation.cpp" -o /tmp/test_p2_observation
           /tmp/test_p2_observation
+          g++ -std=c++20 -Wall -Wextra -Werror -I"$dir/components/remote_m1e" "$dir/test_p3_observation.cpp" -o /tmp/test_p3_observation
+          /tmp/test_p3_observation
       - name: Full host compile and encrypted native API + actual candidate RTU
         if: matrix.build == 'host'
         run: |

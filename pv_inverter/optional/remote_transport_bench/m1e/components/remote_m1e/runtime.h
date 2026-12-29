@@ -9,6 +9,7 @@
 #include "esphome/components/json/json_util.h"
 #include "ems_remote_envelope_fixture.h"
 #include "p2_observation.h"
+#include "p3_observation.h"
 #ifdef EMS_M3B_FENCED_DRIVER
 #include "m3b_driver.h"
 #endif
@@ -330,6 +331,31 @@ class Runtime final : public esphome::Component {
     p2_reason_=p2_.offer(frame,wall,esphome::millis_64());
     if(std::string_view(p2_reason_)=="ACCEPTED") ++p2_accepted_count_;
   }
+  void observe_p3(const std::string &packet,int64_t wall) {
+    p3_source_reason_="P3_PACKET_INVALID";
+    if(wall<=0 || packet.size()<=3 || packet.size()>4096 || !packet.starts_with("P3:")) {
+      p3_source_.invalidate();return;
+    }
+    ems_p3::Frame frame{};
+    const auto parsed=esphome::json::parse_json(packet.substr(3),[&](JsonObject root) {
+      if(!root["v"].is<int>() || root["v"].as<int>()!=1 ||
+         !root["captured"].is<int64_t>() || !root["token"].is<const char*>()) return false;
+      frame.token=root["token"].as<std::string>();frame.captured=root["captured"].as<int64_t>();
+      auto rows=root["rows"].as<JsonArray>();
+      if(rows.size()!=ems_p3::roles.size()) return false;
+      for(size_t i=0;i<ems_p3::roles.size();++i) {
+        const auto &role=ems_p3::roles[i];auto row=rows[i].as<JsonArray>();
+        if(row.size()!=4 || row[0].as<std::string>()!=role.name ||
+            row[3].as<std::string>()!=role.unit || !row[1].is<double>() || row[1].is<bool>() ||
+            !row[2].is<int64_t>()) return false;
+        frame.rows[i]={row[1].as<double>(),row[2].as<int64_t>(),true};
+      }
+      return true;
+    });
+    if(!parsed) {p3_source_.invalidate();return;}
+    if(p3_source_.offer(frame,wall,esphome::millis_64())) p3_source_reason_="P3_RECEIVED";
+    else p3_source_reason_="P3_REJECTED_OR_DUPLICATE";
+  }
   // Same event-loop source used by future trusted provider, not a JSON
   // round trip or an API-supplied authorization boolean.
   std::optional<ems_p2::SourceWindow> p2_source_window(int64_t wall,const std::string &heartbeat) const {
@@ -423,6 +449,34 @@ class Runtime final : public esphome::Component {
     }
 #else
     root["p3_provider"]=false;
+#endif
+#if !defined(USE_HOST) && defined(EMS_M3B_FENCED_DRIVER)
+    auto measurement=root["p3_measurements"].to<JsonObject>();
+    measurement["received"]=p3_source_.present();
+    measurement["reason"]=p3_source_reason_;
+    measurement["ready"]=false;
+    if(p2_inputs_) {
+      const auto n=p2_inputs_();const auto t=esphome::millis_64();
+      if(auto w=p2_.qualified_window(n.wall,t,n.heartbeat,false,false)) {
+        if(auto o=p3_source_.observe(*w,n.wall,t)) {
+          measurement["ready"]=true;
+          measurement["pack1_soc"]=o->pack1_soc;measurement["pack2_soc"]=o->pack2_soc;
+          measurement["pack1_voltage"]=o->pack1_voltage;measurement["pack2_voltage"]=o->pack2_voltage;
+          measurement["pack1_current"]=o->pack1_current;measurement["pack2_current"]=o->pack2_current;
+          measurement["discharge_w"]=o->discharge_w;
+          measurement["minimum_phase_import_w"]=o->minimum_import_w;
+          auto imports=measurement["phase_import_w"].to<JsonArray>();
+          for(auto watts:o->phase_import_w) imports.add(watts);
+          measurement["observed_at_ms"]=std::to_string(o->sample_at_ms);
+          measurement["valid_until_ms"]=std::to_string(o->valid_until_ms);
+        }
+      }
+      if(fresh_word(n,0,t)) {
+        auto mode=root["p3_native_read"].to<JsonObject>();
+        mode["raw"]=n.remote[0];mode["read_at_ms"]=std::to_string(n.remote[1]-1);
+        mode["associated_request"]=std::to_string(n.remote[2]);
+      }
+    }
 #endif
     // Keep this separate from P2's 4096-byte status.
     bound_status(root);
@@ -1051,6 +1105,8 @@ class Runtime final : public esphome::Component {
 #endif
   #endif
   ems_p2::Receiver p2_;
+  ems_p3::Receiver p3_source_;
+  const char *p3_source_reason_{"P3_NOT_RECEIVED"};
   uint64_t p2_rx_count_{},p2_accepted_count_{},p2_next_check_{};
   size_t p2_packet_bytes_{},p2_row_count_{};
   int64_t p2_rx_wall_{},p2_capture_{};
