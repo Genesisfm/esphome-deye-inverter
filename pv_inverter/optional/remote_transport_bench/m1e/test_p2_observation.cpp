@@ -50,6 +50,54 @@ int main() {
   native.relay=5;native.ccl=240;native.dcl=255;
   native.cap108=75;native.cap109=native.cap128=120;native.bus[8]=100;
   assert(!native_gate_reason(native));
+  // Supervised restart may consume only the correlated post-request FC03.
+  {
+    NativeInputs n=native;
+    n.bus[0]=100;n.remote[1]=101;n.remote[2]=91;
+    constexpr uint64_t boot=18446744073709551614ULL, session=1706298240556615431ULL;
+    RestartProbe probe;
+    assert(!probe.begin(1000,n,boot,session,0,session,true));
+    assert(!probe.begin(1000,n,boot,session,boot-1,session,true));
+    assert(!probe.begin(1000,n,boot,session,boot,session-1,true));
+    assert(!probe.begin(1000,n,boot,session,boot,session,false)); // active or cancelled
+    n.remote[0]=1;assert(!probe.begin(1000,n,boot,session,boot,session,true));
+    n.remote[0]=0;
+    assert(probe.begin(1000,n,boot,session,boot,session,true));
+    assert(!probe.begin(1001,n,boot,session,boot,session,true));
+    assert(!probe.consume(1002,n,true,true)); // cached 0
+    auto timeout=probe, failed=probe;
+    assert(!timeout.consume(11000,n,true,true) && !timeout.active);
+    failed.fail("ERROR");
+    assert(!failed.begin(1003,n,boot,session,boot,session,true));
+    n.bus[0]=103;n.bus[5]=1;n.bus[6]=1100;n.bus[7]=3;
+    auto wrong=probe;
+    wrong.response(1200,n,1);
+    assert(!wrong.active);
+    auto stale=probe;
+    n.bus[6]=900;stale.response(1200,n,0);assert(!stale.active);
+    n.bus[6]=1100;
+    timeout.response(11001,n,0);assert(!timeout.active);
+    probe.response(1200,n,0);
+    auto no_monitor=probe;
+    assert(!no_monitor.consume(1201,n,true,true) && !no_monitor.active);
+    n.bus[5]=0;n.remote[1]=1201;n.remote[2]=103;
+    auto conflict=probe, foreign=probe, cancelled=probe, fault=probe, written=probe;
+    n.remote[0]=1;
+    assert(!conflict.consume(1201,n,true,true) && !conflict.active);
+    n.remote[0]=0;n.remote[2]=104;
+    assert(!foreign.consume(1201,n,true,true) && !foreign.active);
+    n.remote[2]=103;n.bus[21]=102;
+    assert(!written.consume(1201,n,true,true) && !written.active);
+    n.bus[21]=0;
+    assert(!cancelled.consume(1201,n,false,true) && !cancelled.active);
+    n.bus[4]=1;
+    assert(!fault.consume(1201,n,true,true) && !fault.active);
+    n.bus[4]=0;
+    assert(!probe.consume(1201,n,true,false) && probe.active); // queued one-shot
+    assert(probe.consume(1202,n,true,true));
+    assert(!probe.consume(1203,n,true,true));
+    assert(!probe.begin(1204,n,boot,session,boot,session,true));
+  }
   native.cap108=0;assert(std::string(native_gate_reason(native))=="CAP108_NOT_POSITIVE");
   native.cap108=75;assert(!native_gate_reason(native));
   native.bus[2]=1;assert(std::string(native_gate_reason(native))=="MODBUS_UNPAIRED");

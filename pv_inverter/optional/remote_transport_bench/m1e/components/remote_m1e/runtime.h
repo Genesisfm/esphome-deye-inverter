@@ -2,6 +2,7 @@
 // Modbus backend; ESP32 builds have no writer and no admission route.
 #pragma once
 #include "esphome/core/component.h"
+#include "esphome/core/application.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 #include "esphome/components/modbus/modbus.h"
@@ -180,6 +181,18 @@ class Runtime final : public esphome::Component {
     p2_explicit_=false;p2_reset_reason_="RESET_DONE";p2_arm_reason_="NOT_ARMED";
     p2_preflight_block_="NONE";
   }
+  template<class S> bool p2_begin_restart(const S &expected_boot,const S &expected_session) {
+    Id boot{},session{};
+    if(!p2_inputs_ || !decode_id(expected_boot,boot) || !decode_id(expected_session,session))
+      return false;
+    const auto now=esphome::millis_64();const auto n=p2_inputs_();
+    return restart_.begin(now,n,boot_,p2_scope_.session,boot,session,p2_restart_permitted(n,now));
+  }
+  void p2_restart_read(uint16_t raw) {
+    if(restart_.active && p2_inputs_)
+      restart_.response(esphome::millis_64(),p2_inputs_(),raw);
+  }
+  void p2_restart_fail() {restart_.fail("RESTART_READ_FAILED");}
   void p2_confirm_native() {
     using P=ems_m3b::Phase;
     // Independent HMI confirmation after a verified native read.
@@ -267,6 +280,13 @@ class Runtime final : public esphome::Component {
 #endif
 #elif defined(EMS_M3B_FENCED_DRIVER)
     if (candidate_) candidate_->tick();
+    // Never reboot inside a parser callback. Wait for the matching monitor
+    // publication and an idle wire, and recheck all local conditions.
+    if(restart_.active && p2_inputs_) {
+      const auto now=esphome::millis_64();const auto n=p2_inputs_();
+      if(restart_.consume(now,n,p2_restart_permitted(n,now),hub_ && hub_->tx_buffer_empty()))
+        esphome::App.safe_reboot();
+    }
 #endif
   }
   void observe_p2(const std::string &packet,int64_t wall) {
@@ -542,6 +562,8 @@ class Runtime final : public esphome::Component {
       arm["preflight_mask"]=p2_preflight_.mask;
       arm["preflight_blocker"]=p2_preflight_block_;
       arm["reset_reason"]=p2_reset_reason_;
+      arm["restart_supported"]=true;
+      arm["restart_reason"]=restart_.reason;
       arm["reset_available"]=p2_reset_permitted() && p2_preflight_.begun &&
                              !p2_preflight_.active && p2_preflight_.mask==7;
       auto readiness=arm["readiness"].to<JsonObject>();
@@ -789,6 +811,25 @@ class Runtime final : public esphome::Component {
   const char *p2_prepare_reason_{"NOT_REQUESTED"},*p2_sample_reason_{"NOT_SAMPLED"};
   const char *p2_preflight_block_{"NONE"},*p2_reset_reason_{"NOT_REQUESTED"};
   ems_p2::NativePreflight p2_preflight_;
+  ems_p2::RestartProbe restart_;
+  bool p2_restart_permitted(const P2NativeInputs &n,Time now) const {
+    // EMS also checks its durable owner, trial result and operator consent.
+    // The local proof is mandatory even if called directly over the API.
+    if(!p2_armed_ || !p2_issued_ || p2_cancelled_ || p2_preflight_.active ||
+       !accepted_request_ || !p2_native_at_ || !p2_transport_ready() ||
+       !candidate_->maintenance_idle() || !candidate_->zero_effect_seen() ||
+       candidate_->first_fault_reason() || !boot_ || p2_scope_.owner!=boot_ ||
+       p2_scope_.generation!=1 || !p2_scope_.session ||
+       !(accepted_request_->ticket==p2_bound_.ticket) ||
+       accepted_request_->sequence!=p2_bound_.sequence ||
+       accepted_request_->ticket.boot!=boot_ || !(accepted_request_->ticket.scope==p2_scope_))
+      return false;
+    const auto &r=candidate_->result();
+    return r.explicit_exit==p2_explicit_ && r.first_native_at && r.first_native_at<=p2_native_at_ &&
+           r.read_at>p2_native_at_ && r.read_at<=now && r.mode==0 && r.request_id &&
+           n.remote[2]>=r.request_id && n.remote[0]==0 && !r.already_native &&
+           r.sent==p2_explicit_ && r.acknowledged==p2_explicit_ && !p2_prearm_gate(n,now);
+  }
   bool p2_transport_ready() const {
     // Real configured timeout and error epoch, no assertion that a late
     // identical Modbus reply is impossible. Physical P2a only.

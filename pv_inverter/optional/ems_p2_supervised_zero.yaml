@@ -29,6 +29,36 @@ remote_m1e:
     n.bus=id(ems_modbus_timing_stats);
     return n;
 
+# No generic restart button. One targeted read in a completed P2 session.
+api:
+  actions:
+    - action: ems_remote_p2_restart
+      variables:
+        expected_boot: string
+        expected_session: string
+      then:
+        - if:
+            condition:
+              lambda: return id(ems_remote_receiver).p2_begin_restart(expected_boot, expected_session);
+            then:
+              - modbus_client.read_holding_registers:
+                  modbus_id: ${ems_monitor_hub}
+                  address: ${ems_monitor_slave}
+                  start_address: 1100
+                  count: 1
+                  continuous: false
+                  on_response:
+                    - lambda: id(ems_remote_receiver).p2_restart_read(values[0]);
+                  on_error:
+                    - lambda: id(ems_remote_receiver).p2_restart_fail();
+                  on_custom_response:
+                    - lambda: id(ems_remote_receiver).p2_restart_fail();
+                  on_not_sent:
+                    - lambda: id(ems_remote_receiver).p2_restart_fail();
+                  on_no_response: !lambda |-
+                    id(ems_remote_receiver).p2_restart_fail();
+                    return false;
+
 script:
   - id: ems_p2_native_preflight
     mode: single
