@@ -353,3 +353,35 @@ word, no renewal, explicit mode-off followed by native observation, one use.
 The calls are exercised by the pure C++ regression only. The physical Driver
 does not call this new method or accept the DischargeCandidate type. Mode 2
 nonzero behavior and actual reserve enforcement are still unproven.
+
+### P3 admission and maintenance — 29 December 2026
+
+P2 retains its own 15 A/pack and 10 A/phase commissioning checks. For P3
+only, keep two distinct stable reports, reject charging above +0.5 A per
+pack and compare summed discharging currents without cancellation to the
+lowest of DCL, 109 and the 120 A installation ceiling. All hard pack,
+reserve, relay, P1 and owner checks still apply.
+
+Before a zero transfer, use existing local 627–635 readings (max age
+12 s, publish spread <=2 s) in P1 order L1/L2/L3 = Deye L1/L3/L2.
+Estimate each phase as P1 current plus max(abs(output current),
+abs(output W)/output V). Require <=22 A on each. Check the displayed
+output readings and wiring against the installation before using the
+supervised trial. This snapshot cannot bound changing loads, prove phase
+allocation of a new setpoint, or substitute for independent protection.
+No new Modbus poll or HA package. Confirm that sensors represent the
+inverter branch and that the observed AC transfer is plausible.
+
+At zero retain the smallest real phase import less absolute measured DC
+residual. When insufficient, allow up to 12 s from the first such zero
+for newer reports on all three phases within existing deadlines. No
+positive write on a repeated sample, no lease refresh. Stop on failure,
+expiry, cancellation or effect as before. 500 W is the request ceiling
+(495 W candidate at most), not a physical guarantee. No production grant.
+
+After a confirmed native return in the same P3 session, including a
+controlled abort without discharge, the existing explicit maintenance
+action may perform one fresh correlated 1100=0 check and reboot the ESP.
+An owner, active trial, unknown outcome, fault, contradictory read or
+uncertain stop must not be cleared by restarting. Never retry a request
+of unknown delivery. This is not a communication-loss qualification.

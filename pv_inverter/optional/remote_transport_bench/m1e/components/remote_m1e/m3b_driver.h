@@ -99,10 +99,15 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     if(!p3_selected_ || !p3_submitted_ || !p3_request_ ||
        !p3_request_->matches(r) || sequence_.phase()==Phase::Fault ||
        sequence_.phase()==Phase::Locked) return false;
+    if(!p3_stop_reason_) p3_stop_reason_="P3_OPERATOR_STOP";
     p3_stop_requested_=true;return true;
   }
+  const char *discharge_stop_reason() const {return p3_stop_reason_;}
   bool maintenance_idle() const {
-    return physical_zero_ && zero_ticket_ && phase()==Phase::ExpiryObserved &&
+    const bool done=p3_selected_ ? p3_submitted_ && p3_native_seen_ && phase()==Phase::Locked &&
+                                  !p3_rechecking_ && !p3_retired_ :
+                                  physical_zero_ && zero_ticket_ && phase()==Phase::ExpiryObserved;
+    return done &&
            !pending_ && !busy_ && !wire_sent_ && !expiry_probe_pending_ && !sequence_.next();
   }
 #ifdef USE_HOST
@@ -369,7 +374,15 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     if(phase==Phase::Exit && p3_probe_after_ && t<p3_probe_after_) return;
     if(phase!=Phase::Exit && !drain) {
       if((p3_activated_ && t>=p3_activated_+45000) ||
-         (p3_output_at_ && t>=p3_output_at_+20000)) p3_stop_requested_=true;
+         (p3_output_at_ && t>=p3_output_at_+20000)) {
+        if(!p3_stop_reason_) p3_stop_reason_="P3_OBSERVATION_TIMEOUT";
+        p3_stop_requested_=true;
+      }
+      if(phase==Phase::ZeroObservation && p3_sink_wait_.expired(t,p3_activated_,
+          p3_request_->identity.ticket.deadline,v.completion_ms)) {
+        if(!p3_stop_reason_) p3_stop_reason_="P3_NO_MEASURABLE_SINK";
+        p3_stop_requested_=true;
+      }
       const bool at_effect=phase==Phase::EffectObservation;
       if(at_effect && !p3_stop_requested_ && v.pair_in_transit &&
          t<p3_last_pair_until_ && t<p3_request_->identity.ticket.deadline) {
@@ -389,6 +402,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
         if(!p3_stop_requested_ && !p3_output_at_ && v.wait_for_sample &&
            (phase==Phase::Entry || phase==Phase::ZeroObservation || phase==Phase::Charge) &&
            p3_request_->entry_fits(t,v.completion_ms)) return;
+        if(!p3_stop_reason_) p3_stop_reason_="P3_EVIDENCE_OR_LIMIT_STOP";
         p3_guard_.stop();
         if(!p3_stop_ok(v,t) || v.entry.context.mode!=Mode::Remote ||
            !sequence_.exit()) {fault("P3_STOP_NOT_ADMITTED");return;}
@@ -396,8 +410,9 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
       } else if(phase==Phase::ZeroObservation && v.zero_verified &&
                 v.observed_at>last_raw_ && v.observed_at<=t) {
         p3_zero_seen_=true;
+        if(p3_sink_wait_.waiting(t,v)) return;
         if(!sequence_.select_discharge(v.entry,t,v.completion_ms)) {
-          // No usable sink at zero. Do not send even the smallest step.
+          p3_stop_reason_="P3_NO_MEASURABLE_SINK";
           p3_stop_requested_=true;return;
         }
       } else if(phase==Phase::EffectObservation && v.effect_verified &&
@@ -409,6 +424,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
            !p3_guard_.event(t,v.entry.context,r.ticket,Event::EffectMatch) ||
            !sequence_.effect_observed()) {fault("P3_EFFECT_SEQUENCE");return;}
         p3_effect_seen_=true;p3_measured_=v.measured_discharge_w;
+        p3_stop_reason_="P3_EFFECT_OBSERVED";
         // First commissioning proof stops after an independent effect
         // observation, not after an unnecessary five-minute hold.
         p3_stop_requested_=true;return;
@@ -866,6 +882,8 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   Time p3_native_raw_at_{},p3_activated_{},p3_output_at_{},p3_probe_after_{};
   uint64_t p3_native_id_{};
   double p3_measured_{};
+  SinkWait p3_sink_wait_{};
+  const char *p3_stop_reason_{};
   static constexpr Op p3_read_native_{1100,0,false,false};
   Time p3_rechecked_at_{},p3_last_pair_until_{},p3_handover_at_{};
   bool p3_rechecking_{},p3_activation_ack_{},p3_retired_{};

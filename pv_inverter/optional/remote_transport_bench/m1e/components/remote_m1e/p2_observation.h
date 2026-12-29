@@ -56,6 +56,8 @@ struct NativeInputs {
   std::string heartbeat;
   int64_t heartbeat_age{-1},ccl_age{-1},dcl_age{-1},age108{-1},age109{-1},age128{-1},age552{-1};
   double ccl{},dcl{},cap108{},cap109{},cap128{};
+  std::array<double,3> output_a{},output_v{},output_w{};
+  std::array<uint64_t,9> output_stamp{}; // local publish time + 1
   uint16_t relay{};
   std::array<uint64_t,24> remote{};
   std::array<uint64_t,24> bus{};
@@ -215,12 +217,12 @@ inline bool pack_values_ok(const Frame &f,bool admission) {
 }
 class StableBaseline {
  public:
-  void observe(const Frame &f) {
+  void observe(const Frame &f,bool discharge=false) {
     for(size_t j=0;j<2;++j) {
       const auto i=j*12;
       const auto &v=f.rows[i];
       auto &h=history_[j];
-      if (!sample_valid(roles[i],v,f.captured) || !baseline_current(v.value)) {
+      if (!sample_valid(roles[i],v,f.captured) || (discharge?v.value>0.5:!baseline_current(v.value))) {
         h={};continue;
       }
       if (!h.latest.valid || v.reported<h.latest.reported ||
@@ -231,8 +233,10 @@ class StableBaseline {
       }
     }
   }
-  bool ready(const SourceWindow &w) const {
-    if (!baseline_in_bounds(w)) return false;
+  bool ready(const SourceWindow &w,bool discharge=false) const {
+    // P3 uses a separate history and requalifies actual current/phase
+    // headroom at every admission. Never relax the P2 history.
+    if (!w.current || (!discharge && !baseline_in_bounds(w))) return false;
     for(size_t j=0;j<2;++j) {
       const auto i=j*12;
       const auto &h=history_[j];
@@ -265,6 +269,7 @@ class Receiver {
     highest_capture_=f.captured; last_token_=f.token;
     frame_=f; received_=mono; wall_at_receive_=wall; present_=true;
     baseline_.observe(f);
+    discharge_history_.observe(f,true);
     return true;
   }
   const char *offer(const Frame &f,int64_t wall,uint64_t mono) {
@@ -298,8 +303,10 @@ class Receiver {
     pending_.reset();
     return ok?"ACCEPTED_AFTER_CLOCK_CATCHUP":"CAPTURE_OLD";
   }
-  void invalidate() {present_=false;pending_.reset();baseline_={};}
+  void invalidate() {present_=false;pending_.reset();baseline_={};discharge_history_={};}
   bool stable_baseline(const SourceWindow &w) const {return baseline_.ready(w);}
+  bool stable_discharge(const SourceWindow &w) const {return discharge_history_.ready(w,true);}
+  const Frame *pending_veto() const {return pending_?&*pending_:nullptr;}
   bool present() const {return present_;}
   const Frame &frame() const {return frame_;}
   // Conservatively account for elapsed receiver time even on a wall-clock setback.
@@ -378,7 +385,7 @@ class Receiver {
     return source_window(wall,mono,heartbeat).has_value();
   }
  private:
-  StableBaseline baseline_{};
+  StableBaseline baseline_{},discharge_history_{};
   Frame frame_{};
   std::string last_token_;
   int64_t highest_capture_{},wall_at_receive_{};
