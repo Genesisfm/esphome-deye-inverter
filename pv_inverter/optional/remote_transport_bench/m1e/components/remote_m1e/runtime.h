@@ -492,6 +492,16 @@ class Runtime final : public esphome::Component {
     const auto now=esphome::millis_64();
     const char *why=p2_readiness_reason(now);
     if(!why && p2_inputs_) why=p3_gate(p2_inputs_(),now);
+    // Explain the combined baseline failure without changing admission or
+    // permitting older/pending source data to grant a write.
+    if(why && std::string_view(why)=="P2_PACK_P1_OR_BASELINE_LIMIT" && p2_inputs_) {
+      const auto n=p2_inputs_();
+      if(auto w=p2_.source_window(n.wall,now,n.heartbeat)) {
+        if(!ems_p2::pack_values_ok(w->frame,true)) why="P3_PACK_OR_P1_HARD_LIMIT";
+        else if(const auto *block=ems_p2::baseline_block_reason(w->frame)) why=block;
+        else why="P3_PENDING_SOURCE_VETO";
+      }
+    }
     root["p3_preflight_wait_supported"]=true;
     root["p3_ready"]=!why;
     root["p3_reason"]=p3_mode_ && p2_issued_?p3_outcome_:(why?why:"READY");
