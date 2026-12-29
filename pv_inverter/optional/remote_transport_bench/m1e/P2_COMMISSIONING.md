@@ -302,3 +302,31 @@ a refusal or the requested read. Missing API replies are not confirmation.
 Verify a changed ESP boot, clean locked state and normal installation
 before any new supervised action. This maintenance restart is never proof
 of fallback during interruption of an active session.
+
+
+## P3 500 W: isolated transport test and field handoff
+
+The accepted EXPLICIT and WATCHDOG zero tests on 29 December 2026 remain
+valid for their scope. No repetition is needed for this test-only change.
+The positive candidate is exercised on the existing encrypted Native API
+and PTY, using a fixture DC budget of 500 W, a fictitious 50 V floor and a
+10 A ceiling. At the candidate scale (15 W/LSB) the staged zero is followed
+by one charge word for 495 W, verified by FC03. The synthetic source, AC
+budget, SOC and measured-effect events are fixture inputs. The separate
+cases exercise normal revoke, accelerated stop deadline, loss of qualified
+evidence and absence of an ACK for the positive write. Count actual RTU
+frames; no automatic renewal or repeated positive write. Loss and unknown
+write outcome must remain locked, without a claim of native return. The
+accelerated expiry of authority is not a measured five-minute stop bound.
+
+On the real 15K, mode 2 was used only for zero; the candidate mode 5 scale,
+charge direction, SOC stop and local limiting behavior are still unproven.
+The existing ESP32 receiver must continue to reject positive commands.
+The proposed supervised trial is 500 W maximum, including a 300 s total
+window for entry, measurement, explicit stop and independent confirmation.
+The reported 120 A hardware limit is separate from the requested 500 W
+software limit. See Genesisfm/ems#388, comments 8105081632, 8196910376,
+8197329058 and 8197915179. No ESP upload or EMS update is necessary for
+this host-only test. Real power admission and full-loss qualification
+remain separate work using the existing ownership and physical stop
+mechanisms; do not activate the dummy profile on the real device.

@@ -77,7 +77,7 @@ def ha_packet(captured=None,token='a'*32):
     return env.from_string(template).render().strip()
 
 
-async def scenario(fd,zero=False,expiry=None,handover=None):
+async def scenario(fd,zero=False,expiry=None,handover=None,power500=None):
     physical=bool(expiry and expiry.startswith("physical"))
     slow=expiry=="physical_slow"
     missing_reply=expiry=="physical_timeout"
@@ -214,6 +214,14 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
                      sequence="1",requested_grid_mw=1000000,grid_start_budget_mw=800000,
                      requested_solar_charge_mw=300000,charge_current_ma=15000,
                      total_charge_ceiling_ma=20000,target_soc_milli_pct=85000)
+        if power500:
+            assert not zero and not expiry and not handover
+            payload.update(charge_current_ma=10000,total_charge_ceiling_ma=10000,
+                           requested_solar_charge_mw=0)
+            for bad in (dict(payload,charge_current_ma=10001),
+                        dict(payload,total_charge_ceiling_ma=10001)):
+                assert not (await call("submit",bad))["accepted"],bad
+            quiet(fd)
         wrong_boot="1" if boot!="1" else "2"
         bads=(dict(payload,boot=wrong_boot),dict(payload,deadline="0"),dict(payload,sequence="01"),
               dict(payload,charge_current_ma=20001),dict(payload,total_charge_ceiling_ma=21000),
@@ -453,7 +461,24 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
         # No positive charge before the separate synthetic zero observation.
         quiet(fd,.05)
         if not zero:
-            pair(1109,65496)
+            # Candidate 15 W/LSB, floor(500/15)=33. This is a dummy word,
+            # never a claim about the direction or scale on real hardware.
+            raw=65536-33 if power500 else 65496
+            if power500=="ambiguous":
+                await asyncio.to_thread(expect,fd,[126,16,4,85,0,1,2,raw>>8,raw&255])
+                # Deliberately omit the write ACK. No second positive TX.
+                for _ in range(100):
+                    status=await call("status")
+                    if status["state"]=="FAULT_LOCKED":
+                        break
+                    await asyncio.sleep(.05)
+                assert status["state"]=="FAULT_LOCKED",status
+                assert not (await call("submit",payload))["accepted"]
+                assert not (await call("prepare",scope))["accepted"]
+                quiet(fd,.5)
+                print("P3 500 W AMBIGUOUS WRITE: no retry, locked")
+                return
+            pair(1109,raw)
         expected="EXPIRY_OBSERVATION" if expiry else "ZERO_HOLD" if zero else "ACTIVE"
         for _ in range(30):
             status=await call("status")
@@ -533,9 +558,30 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
         assert receipt["state_is_observation_not_event_time"]
         assert not (await call(submit_name,zero_payload if zero else payload))["accepted"]
         assert not (await call("revoke",{"boot":wrong_boot}))["accepted"]
-        revoked=await call("revoke",{"boot":boot})
-        assert revoked["accepted"] and revoked["reason"]=="REVOKED_LOCAL_ONLY" and revoked["state"]=="EXIT",revoked
-        pair(1100,0)
+        if power500=="loss":
+            # The host injects loss of qualified evidence while active.
+            # No qualified stop write is available in this scenario.
+            for _ in range(110):
+                status=await call("status")
+                if status["state"]=="FAULT_LOCKED":
+                    break
+                await asyncio.sleep(.05)
+            assert status["state"]=="FAULT_LOCKED",status
+            assert not (await call("submit",payload))["accepted"]
+            assert not (await call("prepare",scope))["accepted"]
+            quiet(fd,.5)
+            print("P3 500 W LOSS: no refresh/replay, native return NOT proven")
+            return
+        if power500=="deadline":
+            # Accelerated test-only deadline; one OFF from the existing
+            # revoke path, never a new/renewed charge ticket.
+            await asyncio.to_thread(expect,fd,[126,16,4,76,0,1,2,0,0],8)
+            os.write(fd,frame([126,16,4,76,0,1]))
+            read(1100,0)
+        else:
+            revoked=await call("revoke",{"boot":boot})
+            assert revoked["accepted"] and revoked["reason"]=="REVOKED_LOCAL_ONLY" and revoked["state"]=="EXIT",revoked
+            pair(1100,0)
         for _ in range(30):
             status=await call("status")
             if status["state"]=="NATIVE":
@@ -545,7 +591,8 @@ async def scenario(fd,zero=False,expiry=None,handover=None):
         assert status["local_observations"]["remote_mode_raw"] == 0, status
         assert not (await call("prepare",scope))["accepted"]
         quiet(fd,.5)
-        print("P2 DRIVER PASS: zero only, one refresh, explicit exit" if zero else
+        print("P3 500 W DUMMY RTU PASS: "+power500 if power500 else
+              "P2 DRIVER PASS: zero only, one refresh, explicit exit" if zero else
               "M3B NATIVE API PASS: actual dummy FC16/FC03 staged entry, synthetic effect, explicit exit, invalid/replayed requests rejected")
     finally:
         if refresh_task:
@@ -565,13 +612,18 @@ try:
         env=os.environ.copy()
         env.pop("EMS_P2_EXPIRY_CASE",None)
         env.pop("EMS_P2_HANDOVER_CASE",None)
+        env.pop("EMS_P3_500_CASE",None)
+        power500=next((a.split("=",1)[1] for a in sys.argv[2:] if a.startswith("--power500=")),None)
+        if power500:
+            assert power500 in ("normal","deadline","loss","ambiguous")
+            env["EMS_P3_500_CASE"]=power500
         handover=next((a.split("=",1)[1] for a in sys.argv[2:] if a.startswith("--handover=")),None)
         if expiry: env["EMS_P2_EXPIRY_CASE"]=expiry
         if handover: env["EMS_P2_HANDOVER_CASE"]=handover
         proc=subprocess.Popen(["stdbuf","-oL","-eL",str(program)],stdout=logs,stderr=subprocess.STDOUT,env=env)
         try:
             asyncio.run(scenario(master,zero=bool(expiry or handover) or '--zero' in sys.argv[2:],
-                                 expiry=expiry,handover=handover))
+                                 expiry=expiry,handover=handover,power500=power500))
         finally:
             proc.terminate()
             try:

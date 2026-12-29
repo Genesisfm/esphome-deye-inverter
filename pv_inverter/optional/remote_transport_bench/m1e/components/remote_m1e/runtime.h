@@ -705,6 +705,16 @@ class Runtime final : public esphome::Component {
     e.dc_goal_w=e.dc_grid_budget_w=600;e.voltage_floor_v=50;e.watchdog=10;
     e.profile_verified=e.exit_verified=e.zero_trial_authorized=true;e.correlated=v.correlation_proven;
     e.bounded_request=candidate_request_;
+    // P3 isolated PTY: fixed candidate DC ceiling and injected stop/loss.
+    // This entire provider is compiled only for USE_HOST.
+    if (const char *trial=std::getenv("EMS_P3_500_CASE")) {
+      e.dc_goal_w=e.dc_grid_budget_w=500;
+      e.limits.total_charge_a=10;
+      if (p==P::Active && t>candidate_phase_at_+3000) {
+        if (std::string_view(trial)=="loss") return {};
+        if (std::string_view(trial)=="deadline") e.context.authorized=false;
+      }
+    }
     // Test-only provider for autonomous expiry. No physical source mapping.
     const char *expiry_case=std::getenv("EMS_P2_EXPIRY_CASE");
     const bool physical=expiry_case && std::string_view(expiry_case).starts_with("physical");
