@@ -96,3 +96,65 @@ api:
         - api.respond:
             data: !lambda |-
               id(ems_remote_receiver).refresh_zero(root, boot, challenge, sequence);
+
+    # Separate typed P3 contract. Current physical firmware rejects prepare
+    # until a compiled local P3 provider is actually qualified.
+    - action: ems_remote_discharge_status
+      supports_response: only
+      then:
+        - api.respond:
+            data: !lambda |-
+              id(ems_remote_receiver).discharge_status(root);
+    - action: ems_remote_prepare_discharge
+      supports_response: only
+      variables:
+        owner: string
+        generation: string
+        session: string
+        revisions: string[]
+      then:
+        - api.respond:
+            data: !lambda |-
+              id(ems_remote_receiver).prepare_discharge(root, owner, generation, session, revisions);
+    - action: ems_remote_submit_discharge
+      supports_response: only
+      variables:
+        boot: string
+        challenge: string
+        deadline: string
+        sequence: string
+        owner: string
+        generation: string
+        session: string
+        revisions: string[]
+        requested_discharge_mw: int
+        target_soc_milli_pct: int
+        started_ms: string
+        stop_by_ms: string
+        finish_by_ms: string
+      then:
+        - api.respond:
+            data: !lambda |-
+              id(ems_remote_receiver).submit_discharge(root, boot, challenge, deadline, sequence, owner, generation,
+                session, revisions, requested_discharge_mw, target_soc_milli_pct, started_ms, stop_by_ms, finish_by_ms, false);
+    - action: ems_remote_stop_discharge
+      supports_response: only
+      variables:
+        boot: string
+        challenge: string
+        deadline: string
+        sequence: string
+        owner: string
+        generation: string
+        session: string
+        revisions: string[]
+        requested_discharge_mw: int
+        target_soc_milli_pct: int
+        started_ms: string
+        stop_by_ms: string
+        finish_by_ms: string
+      then:
+        - api.respond:
+            data: !lambda |-
+              id(ems_remote_receiver).submit_discharge(root, boot, challenge, deadline, sequence, owner, generation,
+                session, revisions, requested_discharge_mw, target_soc_milli_pct, started_ms, stop_by_ms, finish_by_ms, true);

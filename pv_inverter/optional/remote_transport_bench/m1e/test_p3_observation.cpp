@@ -1,0 +1,114 @@
+#include "p3_physical.h"
+#include <cassert>
+#include <cmath>
+using namespace ems_p3;
+int main() {
+  ems_p2::SourceWindow w{};
+  w.frame.token=std::string(32,'a');w.frame.captured=100;
+  w.current=true;w.valid_until_ms=22000;
+  for(size_t b:{size_t(0),size_t(12)}) {
+    const double values[]={-4.5,17,18,0,3.27,3.28,1,1,1,1,1,1};
+    for(size_t i=0;i<12;++i) w.frame.rows[b+i]={values[i],99,true};
+  }
+  for(size_t i=24;i<27;++i) w.frame.rows[i]={3,99,true};
+  w.age_s.fill(1);
+  Frame f{};f.token=w.frame.token;f.captured=100;
+  const double values[]={45,52.4,44,52.4,700,600,550};
+  for(size_t i=0;i<roles.size();++i)f.rows[i]={values[i],99,true};
+  Receiver receiver;
+  assert(receiver.offer(f,100,10000));
+  auto o=receiver.observe(w,100,10000);
+  assert(o && std::abs(o->discharge_w-471.6)<.01 && o->minimum_import_w==550);
+  assert(o->sample_at_ms==8000 && o->valid_until_ms==21000);
+  assert(!limits(*o) && measured_effect(*o,495));
+  auto z=*o;z.discharge_w=32;
+  assert(!measured_effect(z,495) && sink(z)==518);
+  z.minimum_import_w=120;assert(sink(z)==0);
+  z.pack1_soc=30;assert(limits(z));
+  z=*o;z.discharge_w=-495;assert(!measured_effect(z,495));
+  z=*o;z.discharge_w=501;assert(!measured_effect(z,495));
+  z=*o;z.minimum_import_w=0;assert(!measured_effect(z,495));
+  assert(o->phase_at_ms==8000);
+  assert(!receiver.offer(f,101,11000));
+  assert(!receiver.observe(w,112,22000));
+  auto next=f;next.captured=101;next.token=std::string(32,'b');
+  assert(receiver.offer(next,100,10100)); // future evidence not used
+  assert(receiver.observe(w,100,10100)); // previous matched frame remains useful
+  auto w2=w;w2.frame.token=next.token;w2.frame.captured=101;
+  assert(!receiver.observe(w2,100,10100));
+  assert(receiver.observe(w2,101,11000));
+  auto bad=next;bad.captured=102;bad.token=std::string(32,'c');bad.rows[1].value=60;
+  assert(receiver.offer(bad,102,12000));
+  w2.frame.token=bad.token;w2.frame.captured=102;
+  assert(!receiver.observe(w2,102,12000)); // incompatible cell/pack voltages
+  bad.captured=103;bad.token=std::string(32,'d');bad.rows[1].value=52.4;
+  bad.rows[4].reported=90;
+  w2.frame.token=bad.token;w2.frame.captured=103;
+  assert(receiver.offer(bad,103,13000));
+  assert(!receiver.observe(w2,103,13000)); // stale power
+  bad.captured=104;bad.token=std::string(32,'e');bad.rows[0].value=101;
+  assert(!receiver.offer(bad,104,14000));
+  assert(!receiver.present());
+
+  // Run the deployed physical provider, without replacement grant flags.
+  // Normal TOU first supplies the house. Import is observed only at zero.
+  using namespace ems_m3b;
+  ems_p2::NativeInputs n{};
+  n.relay=5;n.ccl=240;n.dcl=255;n.cap108=75;n.cap109=n.cap128=120;
+  n.heartbeat_age=n.ccl_age=n.dcl_age=n.age108=n.age109=n.age128=n.age552=100;
+  n.bus[0]=100;n.bus[8]=99;
+  n.remote[0]=0;n.remote[9]=2;n.remote[18]=800;
+  n.remote[1]=n.remote[10]=n.remote[19]=19001;
+  n.remote[2]=89;n.remote[11]=90;n.remote[20]=91;
+  ems_p2::Receiver jk;
+  ems_p3::Receiver power;
+  TrialInput i{};
+  i.phase=Phase::Locked;i.soc=800;i.completion=3000;
+  DischargeRequest q{{{123,1,{123,1,42,{66,1,2,1,27}},140000},1},
+                       500000,80000,20000,220000,320000};
+  const char *why="NONE";
+  auto packet=[&](uint64_t t,char id,double current,double import_w) {
+    auto u=w.frame;auto x=f;
+    i.now=t;n.wall=100+t/1000;
+    n.heartbeat=x.token=u.token=std::string(32,id);
+    x.captured=u.captured=n.wall;
+    for(auto &row:u.rows) row.reported=n.wall;
+    for(auto &row:x.rows) row.reported=n.wall;
+    u.rows[0].value=u.rows[12].value=current;
+    x.rows[4].value=x.rows[5].value=x.rows[6].value=import_w;
+    assert(jk.accept(u,n.wall,t));
+    assert(power.offer(x,n.wall,t));
+  };
+  auto sample=[&](){return physical_discharge_evidence(q,i,n,jk,power,why);};
+  packet(10000,'1',-7,0);packet(20000,'2',-7,0);
+  auto entry=sample();
+  assert(entry.entry.admission(q,i.now,i.completion));
+  assert(!entry.entry.candidate(q,i.now,i.completion)); // no pre-zero positive grant
+  i.phase=Phase::ZeroObservation;i.activated_at=26000;i.last_raw=28000;
+  n.remote[0]=1;n.remote[1]=26001;n.remote[2]=102;n.bus[0]=103;
+  packet(30000,'3',-.25,550);
+  auto zero=sample();assert(zero.zero_verified && zero.stop_authorized);
+  auto word=zero.entry.candidate(q,i.now,i.completion);
+  assert(word && word->magnitude==33);
+  i.phase=Phase::EffectObservation;i.output_at=31000;i.last_raw=32000;i.applied=495;
+  packet(35000,'4',-4.5,50);
+  auto effect=sample();
+  assert(effect.effect_verified && effect.continuation_ok && !effect.native_verified);
+  i.last_raw=34500;assert(!sample().effect_verified);i.last_raw=32000;
+  n.heartbeat_age=16000;
+  assert(!sample().continuation_ok && sample().stop_authorized);
+  n.heartbeat_age=0;n.bus[4]=1;assert(!sample().stop_authorized);n.bus[4]=0;
+  packet(40000,'5',4.5,50);
+  assert(!sample().effect_verified && !sample().continuation_ok);
+  packet(45000,'6',-5,50);
+  assert(!sample().effect_verified && !sample().continuation_ok);
+  i.phase=Phase::NativeObservation;i.native_read_at=46500;i.native_id=112;
+  i.last_raw=46500;n.bus[0]=112;n.bus[21]=111;
+  n.remote[0]=0;n.remote[1]=46501;n.remote[2]=112;
+  packet(50000,'7',-7,0);
+  assert(!sample().native_verified);
+  i.native_at=49000;assert(sample().native_verified);
+  n.remote[2]=102;assert(!sample().native_verified);n.remote[2]=112;
+  n.bus[21]=113;assert(!sample().native_verified);n.bus[21]=111;
+  i.now=320000;assert(!sample().native_verified);
+}

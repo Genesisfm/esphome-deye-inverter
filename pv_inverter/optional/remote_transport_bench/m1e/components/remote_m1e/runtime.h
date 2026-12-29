@@ -1,5 +1,5 @@
 // Actual native API boundary. Only USE_HOST builds can construct the dummy
-// Modbus backend; ESP32 builds have no writer and no admission route.
+// Modbus backend. ESP32 trials require the optional fenced package and a local arm.
 #pragma once
 #include "esphome/core/component.h"
 #include "esphome/core/application.h"
@@ -9,6 +9,7 @@
 #include "esphome/components/json/json_util.h"
 #include "ems_remote_envelope_fixture.h"
 #include "p2_observation.h"
+#include "p3_observation.h"
 #ifdef EMS_M3B_FENCED_DRIVER
 #include "m3b_driver.h"
 #endif
@@ -108,7 +109,7 @@ class Runtime final : public esphome::Component {
 #if !defined(USE_HOST) && defined(EMS_M3B_FENCED_DRIVER)
   // Explicit optional commissioning package, never ordinary firmware.
   void set_p2_native_inputs(std::function<P2NativeInputs()> cb){p2_inputs_=std::move(cb);}
-  bool p2_begin_preflight(bool explicit_exit=false) {
+  bool p2_begin_preflight(bool explicit_exit=false,bool discharge=false) {
     using P=ems_m3b::Phase;
     // A duplicate button press must not mutate strategy, ARMED or CANCELLED.
     if (p2_armed_ || p2_cancelled_ || p2_preflight_.begun) return false;
@@ -123,7 +124,13 @@ class Runtime final : public esphome::Component {
     if(const auto *block=p2_prearm_gate(n,t)) {
       p2_preflight_block_=block;p2_arm_reason_=block;return false;
     }
+    if(discharge) {
+      if(const auto *block=p3_gate(n,t)) {
+        p2_preflight_block_=block;p2_arm_reason_=block;return false;
+      }
+    }
     if(!p2_preflight_.begin(t,n.bus[0])) return false;
+    p3_mode_=discharge;
     p2_explicit_=explicit_exit; // immutable until a failed read-only batch is reset
     p2_preflight_block_="NONE";p2_arm_reason_="PREFLIGHT_READING";return true;
   }
@@ -157,12 +164,17 @@ class Runtime final : public esphome::Component {
     if(const auto *block=p2_prearm_gate(n,t)) {
       p2_preflight_block_=block;p2_arm_reason_="PREFLIGHT_WAIT_FOR_FULL_CURRENT_BASELINE";return false;
     }
+    if(p3_mode_) {
+      if(const auto *block=p3_gate(n,t)) {
+        p2_preflight_block_=block;p2_arm_reason_="P3_WAITING_FOR_MEASUREMENTS";return false;
+      }
+    }
     const Id session=(Id(esp_random())<<32)|Id(esp_random());
     if(!session) {p2_preflight_fail("PREFLIGHT_SESSION_UNAVAILABLE");return true;}
     if(!p2_preflight_.consume(t,n.remote,true)) return false;
     p2_scope_={boot_,1,session,{}};
     p2_soc_=uint16_t(n.remote[18]);
-    p2_armed_=true;p2_arm_at_=t;p2_expiry_=t+240000;p2_arm_reason_="ARMED";
+    p2_armed_=true;p2_arm_at_=t;p2_expiry_=t+(p3_mode_?300000:240000);p2_arm_reason_="ARMED";
     p2_preflight_block_="NONE";
     return true;
   }
@@ -178,7 +190,7 @@ class Runtime final : public esphome::Component {
     if(!p2_preflight_.reset_completed(p2_reset_permitted())) {
       p2_reset_reason_="RESET_DENIED";return;
     }
-    p2_explicit_=false;p2_reset_reason_="RESET_DONE";p2_arm_reason_="NOT_ARMED";
+    p3_mode_=p2_explicit_=false;p2_reset_reason_="RESET_DONE";p2_arm_reason_="NOT_ARMED";
     p2_preflight_block_="NONE";
   }
   template<class S> bool p2_begin_restart(const S &expected_boot,const S &expected_session) {
@@ -195,6 +207,16 @@ class Runtime final : public esphome::Component {
   void p2_restart_fail() {restart_.fail("RESTART_READ_FAILED");}
   void p2_confirm_native() {
     using P=ems_m3b::Phase;
+    if(p3_mode_) {
+      if(!p3_bound_ || !candidate_ || !p2_inputs_ || p2_native_at_ ||
+         candidate_->phase()!=P::NativeObservation) return;
+      const auto t=esphome::millis_64();
+      const auto v=p3_sample(*p3_bound_);
+      if(v.entry.current && v.entry.correlated && v.entry.context.native_baseline &&
+         v.entry.context.local_ok && t>candidate_->discharge_native_read_at() &&
+         p3_bound_->confirmation_fits(t)) p2_native_at_=t;
+      return;
+    }
     // Independent HMI confirmation after a verified native read.
     // No new write/refresh permission, no replay, no automatic inference.
     if (!candidate_ || !p2_inputs_ || p2_native_at_ ||
@@ -244,18 +266,20 @@ class Runtime final : public esphome::Component {
                      std::string_view(expiry_case).starts_with("physical")),
                    expiry_case && std::string_view(expiry_case).starts_with("physical"));
     if (!candidate_->confirm_native()) candidate_->revoke();
+    if(std::getenv("EMS_P3_DISCHARGE_CASE"))
+      candidate_->set_discharge_provider([this](const ems_m3b::DischargeRequest &r){return host_discharge_evidence(r);});
 #else
     device_=std::make_unique<BenchRemoteDevice>(hub_,source_,boot_,true);
     if (!device_->confirm_native(true)) device_->revoke();
 #endif
 #else
     boot_=(Id(esp_random())<<32)|Id(esp_random());
-    // Actual receiver boot identity, but no verified hardware register map,
-    // independent timing bound, local authority or native watchdog proof.
-    // Candidate driver has no trusted provider and cannot be armed by native API.
+    // No production route. The optional physical commissioning package
+    // provides the read-only local sensors used by the one-shot trials.
 #ifdef EMS_M3B_FENCED_DRIVER
     if(boot_ && p2_inputs_ && hub_->enable_p2_trial_response_fence()) {
       candidate_=std::make_unique<ems_m3b::Driver>(hub_,1,boot_,[this]{auto e=p2_sample();e.provider_reason=p2_sample_reason_;return e;},true,true);
+      candidate_->set_discharge_provider([this](const ems_m3b::DischargeRequest &r){return p3_sample(r);});
     } else candidate_=std::make_unique<ems_m3b::Driver>(hub_,1,boot_);
 #endif
 #endif
@@ -327,6 +351,34 @@ class Runtime final : public esphome::Component {
     // Queue only an observation; never mark future UTC evidence as current.
     p2_reason_=p2_.offer(frame,wall,esphome::millis_64());
     if(std::string_view(p2_reason_)=="ACCEPTED") ++p2_accepted_count_;
+  }
+  void observe_p3(const std::string &packet,int64_t wall) {
+    p3_source_reason_="P3_PACKET_INVALID";
+    if(wall<=0 || packet.size()<=3 || packet.size()>4096 || !packet.starts_with("P3:")) {
+      p3_source_.invalidate();return;
+    }
+    ems_p3::Frame frame{};
+    const auto parsed=esphome::json::parse_json(packet.substr(3),[&](JsonObject root) {
+      if(!root["v"].is<int>() || root["v"].as<int>()!=1 ||
+         !root["captured"].is<int64_t>() || !root["token"].is<const char*>()) return false;
+      frame.token=root["token"].as<std::string>();frame.captured=root["captured"].as<int64_t>();
+      auto rows=root["rows"].as<JsonArray>();
+      if(rows.size()!=ems_p3::roles.size()) return false;
+      for(size_t i=0;i<ems_p3::roles.size();++i) {
+        const auto &role=ems_p3::roles[i];auto row=rows[i].as<JsonArray>();
+        if(row.size()!=4 || row[0].as<std::string>()!=role.name ||
+            !row[1].is<double>() || row[1].is<bool>() || !row[2].is<int64_t>()) return false;
+        const auto unit=row[3].as<std::string>();auto value=row[1].as<double>();
+        if(unit=="mV" && (i==1 || i==3)) value/=1000.;
+        else if(unit=="kW" && i>=4) value*=1000.;
+        else if(unit!=role.unit) return false;
+        frame.rows[i]={value,row[2].as<int64_t>(),true};
+      }
+      return true;
+    });
+    if(!parsed) {p3_source_.invalidate();return;}
+    if(p3_source_.offer(frame,wall,esphome::millis_64())) p3_source_reason_="P3_RECEIVED";
+    else p3_source_reason_="P3_REJECTED_OR_DUPLICATE";
   }
   // Same event-loop source used by future trusted provider, not a JSON
   // round trip or an API-supplied authorization boolean.
@@ -406,6 +458,140 @@ class Runtime final : public esphome::Component {
     }
     bound_status(root);
   }
+  // Separate P3 API; no direction alias to the P2 or grid-charge actions.
+  void discharge_status(JsonObject root) {
+    reply(root,true,"STATUS");
+#ifdef EMS_M3B_FENCED_DRIVER
+    root["p3_provider"]=candidate_ && candidate_->discharge_available();
+    root["p3_zero_observed"]=candidate_ && candidate_->discharge_zero_seen();
+    root["p3_applied_w"]=candidate_?candidate_->discharge_applied():0;
+    root["p3_measured_w"]=candidate_?candidate_->discharge_measured():0.;
+    root["p3_exit_read_at_ms"]=std::to_string(candidate_?candidate_->discharge_native_read_at():0);
+    root["p3_exit_request"]=std::to_string(candidate_?candidate_->discharge_native_id():0);
+    root["p3_effect_observed"]=candidate_ && candidate_->discharge_effect_seen();
+    root["p3_native_observed"]=candidate_ && candidate_->discharge_native_seen();
+    if(candidate_ && candidate_->discharge_request()) {
+      const auto &r=*candidate_->discharge_request();
+      root["p3_started_ms"]=std::to_string(r.started_ms);
+      root["p3_stop_by_ms"]=std::to_string(r.stop_by_ms);
+      root["p3_finish_by_ms"]=std::to_string(r.finish_by_ms);
+    }
+#else
+    root["p3_provider"]=false;
+#endif
+#if !defined(USE_HOST) && defined(EMS_M3B_FENCED_DRIVER)
+    root["p3_native_at_ms"]=std::to_string(p2_native_at_);
+    const auto now=esphome::millis_64();
+    const char *why=p2_readiness_reason(now);
+    if(!why && p2_inputs_) why=p3_gate(p2_inputs_(),now);
+    root["p3_ready"]=!why;
+    root["p3_reason"]=p3_mode_ && p2_issued_?p3_outcome_:(why?why:"READY");
+    auto measurement=root["p3_measurements"].to<JsonObject>();
+    measurement["received"]=p3_source_.present();
+    measurement["reason"]=p3_source_reason_;
+    measurement["ready"]=false;
+    if(p2_inputs_) {
+      const auto n=p2_inputs_();const auto t=esphome::millis_64();
+      if(auto w=p2_.qualified_window(n.wall,t,n.heartbeat,false,false)) {
+        if(auto o=p3_source_.observe(*w,n.wall,t)) {
+          measurement["ready"]=true;
+          measurement["pack1_soc"]=o->pack1_soc;measurement["pack2_soc"]=o->pack2_soc;
+          measurement["pack1_voltage"]=o->pack1_voltage;measurement["pack2_voltage"]=o->pack2_voltage;
+          measurement["pack1_current"]=o->pack1_current;measurement["pack2_current"]=o->pack2_current;
+          measurement["discharge_w"]=o->discharge_w;
+          measurement["minimum_phase_import_w"]=o->minimum_import_w;
+          auto imports=measurement["phase_import_w"].to<JsonArray>();
+          for(auto watts:o->phase_import_w) imports.add(watts);
+          measurement["observed_at_ms"]=std::to_string(o->sample_at_ms);
+          measurement["valid_until_ms"]=std::to_string(o->valid_until_ms);
+        }
+      }
+      if(fresh_word(n,0,t)) {
+        auto mode=root["p3_native_read"].to<JsonObject>();
+        mode["raw"]=n.remote[0];mode["read_at_ms"]=std::to_string(n.remote[1]-1);
+        mode["associated_request"]=std::to_string(n.remote[2]);
+      }
+    }
+#endif
+    // Keep this separate from P2's 4096-byte status.
+    bound_status(root);
+  }
+  template<class S,class V> void prepare_discharge(JsonObject root,const S &owner,const S &gen,
+                                                   const S &session,const V &revisions) {
+    Scope scope{};
+    if(!decode_scope(owner,gen,session,revisions,scope)) return reply(root,false,"INVALID_SCOPE");
+#if defined(USE_HOST) && defined(EMS_M3B_FENCED_DRIVER)
+    if(!candidate_ || !candidate_->discharge_available() || !(scope==source_.sample().context.scope))
+      return reply(root,false,"P3_PROVIDER_NOT_QUALIFIED");
+    const auto t=esphome::millis_64();
+    // Only the isolated host provider creates this synthetic arm/budget.
+    ems_m3b::DischargeRequest proposed{{{boot_,1,scope,t+30000},1},
+        500000,80000,t,t+45000,t+60000};
+    auto ticket=candidate_->issue_discharge(proposed);
+    reply_ticket(root,ticket);
+    if(ticket.valid()) {
+      root["p3_started_ms"]=std::to_string(proposed.started_ms);
+      root["p3_stop_by_ms"]=std::to_string(proposed.stop_by_ms);
+      root["p3_finish_by_ms"]=std::to_string(proposed.finish_by_ms);
+      root["requested_discharge_mw"]=proposed.requested_discharge_mw;
+      root["target_soc_milli_pct"]=proposed.target_soc_milli_pct;
+    }
+#else
+#ifdef EMS_M3B_FENCED_DRIVER
+    const auto t=esphome::millis_64();
+    if(!candidate_ || !candidate_->discharge_available() || !p3_mode_ || !p2_armed_ ||
+       p2_cancelled_ || p2_issued_ || !ems_m3b::physical_arm_open(t,p2_arm_at_) ||
+       scope.owner!=boot_ || scope.generation!=p2_scope_.generation || scope.session!=p2_scope_.session)
+      return reply(root,false,"P3_ARM_OR_SCOPE_REQUIRED");
+    p2_scope_=scope;
+    p3_bound_=ems_m3b::DischargeRequest{{{boot_,1,scope,p2_arm_at_+120000},1},
+      500000,uint32_t(p2_soc_)*100,p2_arm_at_,p2_arm_at_+200000,p2_expiry_};
+    const auto ticket=candidate_->issue_discharge(*p3_bound_);
+    if(!ticket.valid()) {
+      p3_bound_.reset();
+      return reply(root,false,p2_prepare_reason_="P3_EVIDENCE_NOT_READY");
+    }
+    p2_issued_=true;p2_prepare_reason_="TICKET_ISSUED";
+    reply_ticket(root,ticket);
+    root["p3_started_ms"]=std::to_string(p3_bound_->started_ms);
+    root["p3_stop_by_ms"]=std::to_string(p3_bound_->stop_by_ms);
+    root["p3_finish_by_ms"]=std::to_string(p3_bound_->finish_by_ms);
+    root["requested_discharge_mw"]=p3_bound_->requested_discharge_mw;
+    root["target_soc_milli_pct"]=p3_bound_->target_soc_milli_pct;
+#else
+    reply(root,false,"P3_PROVIDER_NOT_QUALIFIED");
+#endif
+#endif
+  }
+  template<class S,class V> void submit_discharge(JsonObject root,const S &boot,const S &challenge,
+       const S &deadline,const S &sequence,const S &owner,const S &gen,const S &session,
+       const V &revisions,int32_t discharge_mw,int32_t soc,const S &started,
+       const S &stop_by,const S &finish_by,bool stop=false) {
+#ifdef EMS_M3B_FENCED_DRIVER
+    ems_m3b::DischargeRequest r{};auto &t=r.identity.ticket;
+    if(!decode_id(boot,t.boot) || t.boot!=boot_ || !decode_id(challenge,t.challenge) ||
+       !decode_id(deadline,t.deadline) || !decode_id(sequence,r.identity.sequence) ||
+       !decode_scope(owner,gen,session,revisions,t.scope) || discharge_mw<=0 || soc<=0 ||
+       !decode_id(started,r.started_ms,false) || !decode_id(stop_by,r.stop_by_ms) ||
+       !decode_id(finish_by,r.finish_by_ms))
+      return reply(root,false,"P3_INVALID_ENVELOPE");
+    r.requested_discharge_mw=uint32_t(discharge_mw);r.target_soc_milli_pct=uint32_t(soc);
+#ifndef USE_HOST
+    if(!p3_mode_ || !p3_bound_ || !p3_bound_->matches(r) ||
+       (!stop && (p2_cancelled_ || !ems_m3b::physical_arm_open(esphome::millis_64(),p2_arm_at_))))
+      return reply(root,false,"P3_NOT_ADMITTED");
+#endif
+    if(!r.valid() || !candidate_ || !candidate_->discharge_available() ||
+       !(stop?candidate_->stop_discharge(r):candidate_->submit_discharge(r)))
+      return reply(root,false,"P3_NOT_ADMITTED");
+    if(!stop) accepted_request_=r.identity;
+    reply(root,true,stop?"STOP_REQUESTED":"QUEUED");
+    root["sequence"]=std::to_string(r.identity.sequence);
+    root["challenge"]=std::to_string(t.challenge);
+#else
+    reply(root,false,"P3_PROVIDER_NOT_QUALIFIED");
+#endif
+  }
   template<class S,class V> void prepare(JsonObject root,const S &owner,const S &gen,
                                        const S &session,const V &revisions,bool zero=false) {
     Scope scope{};
@@ -419,7 +605,7 @@ class Runtime final : public esphome::Component {
 #endif
     reply_ticket(root,ticket);
 #elif defined(EMS_M3B_FENCED_DRIVER)
-    if (!zero || !candidate_ || !candidate_->available())
+    if (p3_mode_ || !zero || !candidate_ || !candidate_->available())
       return reply(root,false,"UNVERIFIED_PROTOCOL_OR_SAFETY");
     const auto now=esphome::millis_64();
     if (!p2_armed_ || p2_cancelled_ || p2_issued_ || !ems_m3b::physical_arm_open(now,p2_arm_at_) ||
@@ -463,7 +649,7 @@ class Runtime final : public esphome::Component {
     if (zero || !device_ || !device_->submit(e)) return reply(root,false,"NOT_ADMITTED");
 #endif
 #elif defined(EMS_M3B_FENCED_DRIVER)
-    if (!zero || !candidate_ || !candidate_->available())
+    if (p3_mode_ || !zero || !candidate_ || !candidate_->available())
       return reply(root,false,"UNVERIFIED_PROTOCOL_OR_SAFETY");
     // The local provider must already bind the exact durable owner request.
     // Unlike the dummy path, never seed provider evidence from the API.
@@ -531,6 +717,7 @@ class Runtime final : public esphome::Component {
   }
   void reply(JsonObject root,bool accepted,const char *reason) {
     root["version"]=1;
+    root["p3_status_supported"]=true;
     root["accepted"]=accepted; // semantic response, transport success is not effect
     root["reason"]=reason;
     root["boot"]=std::to_string(boot_);
@@ -556,7 +743,7 @@ class Runtime final : public esphome::Component {
     if (candidate_ && candidate_->available()) {
       auto arm=root["p2_arm"].to<JsonObject>();
       const auto t=esphome::millis_64();
-      arm["exit_strategy"]=p2_explicit_?"EXPLICIT":"WATCHDOG";
+      arm["exit_strategy"]=p3_mode_?"DISCHARGE":p2_explicit_?"EXPLICIT":"WATCHDOG";
       arm["reason"]=p2_arm_reason_;
       arm["prepare_reason"]=p2_prepare_reason_;
       arm["preflight_mask"]=p2_preflight_.mask;
@@ -615,6 +802,8 @@ class Runtime final : public esphome::Component {
 #endif
 #endif
 #ifdef EMS_M3B_FENCED_DRIVER
+    if(candidate_ && candidate_->discharge_selected() && candidate_->phase()==ems_m3b::Phase::Charge)
+      root["state"]="DISCHARGE";
     if(candidate_ && candidate_->result().explicit_exit) {
       using P=ems_m3b::Phase;
       if(candidate_->phase()==P::ExpiryObservation) root["state"]="EXIT_OBSERVATION";
@@ -694,6 +883,36 @@ class Runtime final : public esphome::Component {
   }
   #endif
 #if defined(USE_HOST) && defined(EMS_M3B_FENCED_DRIVER)
+  ems_m3b::DischargeRuntimeEvidence host_discharge_evidence(const ems_m3b::DischargeRequest &r) {
+    using P=ems_m3b::Phase;
+    auto local=source_.sample();const auto t=local.now;
+    const auto phase=candidate_->phase();
+    if(phase!=candidate_last_phase_) {candidate_last_phase_=phase;candidate_phase_at_=t;}
+    ems_m3b::DischargeRuntimeEvidence v{};
+    auto &e=v.entry;
+    e.context=local.context;e.bound=r;
+    e.context.mode=(phase==P::Locked || phase==P::Entry || phase==P::NativeObservation)?Mode::Native:Mode::Remote;
+    e.context.policy_until=e.context.observations_until=r.finish_by_ms;
+    e.approved=e.current=e.correlated=local.correlation_proven;
+    e.sink_dc_w=600;e.dcl_a=e.native_discharge_cap_a=120;
+    e.voltage_floor_v=50;e.pack1_soc=45;e.pack2_soc=44;e.reserve_soc=30;
+    e.watchdog=10;e.unchanged_soc_raw=800;v.completion_ms=600;
+    v.stop_authorized=e.correlated;v.stop_until=r.stop_by_ms;
+    v.continuation_ok=e.correlated;
+    const auto test=std::string_view(std::getenv("EMS_P3_DISCHARGE_CASE"));
+    if(test=="loss" && phase==P::EffectObservation) {
+      e.current=false;e.context.local_ok=false;v.continuation_ok=false;
+    }
+    if(test=="stop" && phase==P::ZeroObservation) return v;
+    if(t>candidate_phase_at_+150) {
+      v.observed_at=t;
+      v.zero_verified=phase==P::ZeroObservation;
+      v.effect_verified=phase==P::EffectObservation;
+      v.measured_discharge_w=v.effect_verified?495:0;
+      v.native_verified=phase==P::NativeObservation;
+    }
+    return v;
+  }
   ems_m3b::Evidence candidate_evidence(){
     using P=ems_m3b::Phase;using O=ems_m3b::Evidence::Observation;
     auto v=source_.sample();const auto t=v.now;
@@ -818,6 +1037,9 @@ class Runtime final : public esphome::Component {
   Request p2_bound_{};
   Time p2_arm_at_{},p2_expiry_{},p2_native_at_{};
   uint16_t p2_soc_{};
+  bool p3_mode_{};
+  const char *p3_outcome_{"P3_PENDING"};
+  std::optional<ems_m3b::DischargeRequest> p3_bound_;
   bool p2_armed_{},p2_issued_{},p2_cancelled_{},p2_explicit_{};
   const char *p2_arm_reason_{"NOT_ARMED"};
   const char *p2_prepare_reason_{"NOT_REQUESTED"},*p2_sample_reason_{"NOT_SAMPLED"};
@@ -882,6 +1104,29 @@ class Runtime final : public esphome::Component {
   static bool near_zero(const ems_p2::SourceWindow &w) {
     return ems_p2::near_zero_current(w.frame.rows[0].value) &&
            ems_p2::near_zero_current(w.frame.rows[12].value);
+  }
+  const char *p3_gate(const P2NativeInputs &n,Time t) const {
+    if(!candidate_ || !candidate_->discharge_available()) return "P3_PROVIDER_MISSING";
+    const auto w=p2_.qualified_window(n.wall,t,n.heartbeat,true,true);
+    if(!w) return "P3_BASELINE_UNAVAILABLE";
+    const auto o=p3_source_.observe(*w,n.wall,t);
+    if(!o) return "P3_WAIT_FOR_MATCHING_JK_P1";
+    if(const auto *block=ems_p3::limits(*o)) return block;
+    if(o->valid_until_ms<=t+hub_->p2_trial_completion_ms()) return "P3_NEXT_SAMPLE_REQUIRED";
+    return nullptr;
+  }
+  ems_m3b::DischargeRuntimeEvidence p3_sample(const ems_m3b::DischargeRequest &r) {
+    ems_m3b::DischargeRuntimeEvidence v{};
+    if(!p3_mode_ || !p2_armed_ || !p3_bound_ || !p3_bound_->matches(r) ||
+       !p2_inputs_ || !candidate_ || !p2_transport_ready()) return v;
+    const auto t=esphome::millis_64();
+    const auto n=p2_inputs_();const auto phase=candidate_->phase();
+    if(!(p2_scope_==r.identity.ticket.scope) || p2_expiry_!=r.finish_by_ms) return v;
+    const ems_m3b::TrialInput i{phase,t,hub_->p2_trial_completion_ms(),
+      candidate_->discharge_activated_at(),candidate_->discharge_output_at(),
+      candidate_->last_raw_read_at(),candidate_->discharge_native_read_at(),p2_native_at_,
+      candidate_->discharge_native_id(),candidate_->discharge_applied(),p2_soc_,p2_cancelled_};
+    return ems_m3b::physical_discharge_evidence(r,i,n,p2_,p3_source_,p3_outcome_);
   }
   ems_m3b::Evidence p2_sample() {
     using P=ems_m3b::Phase;using O=ems_m3b::Evidence::Observation;
@@ -955,6 +1200,8 @@ class Runtime final : public esphome::Component {
 #endif
   #endif
   ems_p2::Receiver p2_;
+  ems_p3::Receiver p3_source_;
+  const char *p3_source_reason_{"P3_NOT_RECEIVED"};
   uint64_t p2_rx_count_{},p2_accepted_count_{},p2_next_check_{};
   size_t p2_packet_bytes_{},p2_row_count_{};
   int64_t p2_rx_wall_{},p2_capture_{};

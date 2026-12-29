@@ -6,6 +6,7 @@
 // Keep the entire fenced driver out of unpatched/observation-only builds.
 #ifdef EMS_M3B_FENCED_DRIVER
 #include "m3b_protocol.h"
+#include "p3_physical.h"
 #include "ems_remote_envelope_fixture.h"
 #include "esphome/components/modbus/modbus.h"
 #include "esphome/core/hal.h"
@@ -39,12 +40,67 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
  public:
   using Base=esphome::modbus::ModbusClientDevice;
   using Provider=std::function<Evidence()>;
+  using DischargeProvider=std::function<DischargeRuntimeEvidence(const DischargeRequest &)>;
   Driver(esphome::modbus::ModbusClientHub *hub,uint8_t slave,Id boot,Provider provider={},
          bool probe_expiry=false,bool physical_zero=false)
       :Base(hub,slave),slave_(slave),guard_(boot,bool(provider)),provider_(std::move(provider)),
-       probe_expiry_(probe_expiry),physical_zero_(physical_zero) {}
+       probe_expiry_(probe_expiry),physical_zero_(physical_zero),p3_guard_(boot,true),boot_(boot) {}
   Phase phase() const {return sequence_.phase();}
   bool available() const {return bool(provider_);}
+  // Attached only by the internal compiled and qualified P3 source. The
+  // stock build cannot obtain one.
+  void set_discharge_provider(DischargeProvider provider) {
+    if(!p3_selected_ && sequence_.phase()==Phase::Locked &&
+       (guard_.state()==State::BootLocked || guard_.state()==State::Native))
+      p3_provider_=std::move(provider);
+  }
+  bool discharge_available() const {return bool(p3_provider_);}
+  bool discharge_selected() const {return p3_selected_;}
+  bool discharge_effect_seen() const {return p3_effect_seen_;}
+  bool discharge_native_seen() const {return p3_native_seen_;}
+  Time discharge_native_read_at() const {return p3_native_raw_at_;}
+  Time discharge_activated_at() const {return p3_activated_;}
+  Time discharge_output_at() const {return p3_output_at_;}
+  uint64_t discharge_native_id() const {return p3_native_id_;}
+  unsigned discharge_applied() const {return p3_output_at_?sequence_.discharge_watts():0;}
+  double discharge_measured() const {return p3_measured_;}
+  bool discharge_zero_seen() const {return p3_zero_seen_;}
+  const std::optional<DischargeRequest> &discharge_request() const {return p3_request_;}
+  // Proposed bound is created by the local provider/ARM, not by the API.
+  Ticket issue_discharge(DischargeRequest r) {
+    if(!p3_provider_ || p3_selected_ || pending_ || busy_ ||
+       sequence_.phase()!=Phase::Locked || r.identity.ticket.boot!=boot_ ||
+       (guard_.state()!=State::BootLocked && guard_.state()!=State::Native)) return {};
+    // Exactly one challenge per fresh driver. Do not allow P2/charge to
+    // reuse the same underlying Modbus writer after P3 admission.
+    r.identity.ticket.challenge=1;
+    const auto t=now();auto v=p3_provider_(r);
+    if(!r.valid() || !v.entry.admission(r,t,v.completion_ms) ||
+       v.entry.context.mode!=Mode::Native || !v.entry.context.native_baseline) return {};
+    if(!p3_guard_.confirm_native(t,v.entry.context,true)) return {};
+    const auto ticket=p3_guard_.issue(t,v.entry.context,r.identity.ticket.deadline,true);
+    p3_selected_=true;
+    if(!(ticket==r.identity.ticket)) {fault("P3_TICKET_MISMATCH");return {};}
+    p3_request_=r;return ticket;
+  }
+  bool submit_discharge(const DischargeRequest &r) {
+    if(!p3_selected_ || p3_submitted_ || !p3_request_ || !p3_request_->matches(r) ||
+       !p3_provider_ || busy_ || sequence_.phase()!=Phase::Locked) return false;
+    const auto t=now();auto v=p3_provider_(r);
+    if(!v.entry.admission(r,t,v.completion_ms) ||
+       !p3_guard_.accept(t,v.entry.context,r.identity)) return false;
+    p3_submitted_=true;
+    if(!sequence_.begin_discharge_trial(r,v.entry,t,v.completion_ms)) {
+      fault("P3_ENTRY_NOT_QUALIFIED");return false;
+    }
+    first_=true;return true;
+  }
+  bool stop_discharge(const DischargeRequest &r) {
+    if(!p3_selected_ || !p3_submitted_ || !p3_request_ ||
+       !p3_request_->matches(r) || sequence_.phase()==Phase::Fault ||
+       sequence_.phase()==Phase::Locked) return false;
+    p3_stop_requested_=true;return true;
+  }
   bool maintenance_idle() const {
     return physical_zero_ && zero_ticket_ && phase()==Phase::ExpiryObserved &&
            !pending_ && !busy_ && !wire_sent_ && !expiry_probe_pending_ && !sequence_.next();
@@ -85,6 +141,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   Ticket issue() { return issue_kind(false); }
   Ticket issue_zero(const Scope &scope) { return issue_kind(true,&scope); }
   bool submit_zero(const Envelope &intent) {
+    if(p3_selected_) return false;
     auto v=sample(); const auto t=now();
     if (!zero_ticket_ || !intent.intent.zero_only || busy_ || pending_ ||
         !v.zero_trial_authorized || !transport_ok(v,true) || !same(v.bounded_request,intent.request) ||
@@ -116,11 +173,13 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     pending_=intent;plan_=Plan{v.watchdog,soc,0};first_=true;return true;
   }
   bool refresh_zero(const Request &r) {
+    if(p3_selected_) return false;
     if (!zero_ticket_ || !pending_ || !same(r,pending_->request) || busy_ ||
         !still_valid(sample(),now(),0)) return false;
     return sequence_.refresh_zero_once();
   }
   bool submit(const Envelope &intent) {
+    if(p3_selected_) return false;
     auto v=sample();const auto t=now();
     if (zero_ticket_ || intent.intent.zero_only || busy_ || pending_ || !v.profile_verified || !v.correlated ||
         !same(v.bounded_request,intent.request) || !intent.intent.valid(v.limits) || !fits(v,t,intent.request.ticket.deadline,0)) return false;
@@ -133,6 +192,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     pending_=intent;plan_=*p;first_=true;return true;
   }
   void tick() {
+    if(p3_selected_) {tick_discharge();return;}
     if (!provider_) return; // disabled path: no polling, no queue, no TX
     auto v=sample();const auto t=now();
     const auto phase=sequence_.phase();
@@ -248,6 +308,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     }
   }
   void revoke() {
+    if(p3_selected_) {p3_stop_requested_=true;return;}
     // Even a completed supervised observation can still have a durable
     // owner if the EMS lost the result. A local revoke cancels that proof.
     if (sequence_.phase()==Phase::Exit || sequence_.phase()==Phase::NativeObservation ||
@@ -260,7 +321,198 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     fault("REVOKED_LOCAL_ONLY",&v);
   }
  private:
+  bool p3_stop_ok(const DischargeRuntimeEvidence &v,Time t,uint64_t wire_us=0) const {
+    // Separate stop authority: a loss of entry power budget is not a reason
+    // to refuse a locally verified safe mode-off. Unknown wire outcome is.
+    const auto &c=v.entry.context;
+    return p3_request_ && v.entry.bound.matches(*p3_request_) &&
+      v.stop_authorized && v.entry.correlated &&
+      c.scope==p3_request_->identity.ticket.scope && c.transport_drained &&
+      c.mode!=Mode::Unknown && t<v.stop_until &&
+      v.completion_ms>wire_us/1000+(wire_us%1000!=0) &&
+      p3_request_->stop_fits(t,v.completion_ms) && v.completion_ms<v.stop_until-t;
+  }
+  void tick_discharge() {
+    if(!p3_submitted_ || !p3_request_ || !p3_provider_) return;
+    auto phase=sequence_.phase();
+    if(phase==Phase::Locked || phase==Phase::Fault) return;
+    const auto t=now();auto v=p3_provider_(*p3_request_);
+    if(!p3_request_->confirmation_fits(t)) {fault("P3_RETURN_DEADLINE");return;}
+    if(phase==Phase::NativeObservation) {
+      if(busy_) return;
+      if(v.entry.correlated && v.entry.context.mode==Mode::Remote) {
+        fault("P3_NATIVE_RELAPSE");return;
+      }
+      // Renew only the read evidence while the operator checks the HMI.
+      // No new write, ticket or extension of the original 300 s bound.
+      if(p3_native_raw_at_ && t>=std::max(p3_native_raw_at_,p3_rechecked_at_)+20000 &&
+         v.entry.correlated && v.completion_ms && v.completion_ms<p3_request_->finish_by_ms-t) {
+        const auto p=p3_read_native_.pdu();
+        busy_=p3_rechecking_=true;wire_sent_=false;
+        if(!Base::queue_pdu(std::span<const uint8_t>(p.data(),p3_read_native_.size())))
+          fault("P3_NATIVE_RECHECK_QUEUE");
+        return;
+      }
+      if(v.native_verified && v.entry.correlated && v.entry.current &&
+         v.entry.bound.matches(*p3_request_) && v.entry.context.mode==Mode::Native &&
+         v.entry.context.transport_drained && v.entry.context.local_ok &&
+         v.entry.context.native_baseline && v.entry.context.scope==p3_request_->identity.ticket.scope &&
+         t<v.entry.context.observations_until && v.observed_at>last_raw_ && v.observed_at<=t &&
+         sequence_.native_observed()) p3_native_seen_=true;
+      return;
+    }
+    const auto *step=sequence_.next();
+    // Complete the paired read even if a stop arrives between an ACK
+    // and its FC03. This grants no permission for a further setpoint.
+    const bool drain=step && !step->write && ((step->reg==1100 && p3_activation_ack_) ||
+                     (step->reg==1109 && p3_output_at_));
+    if(phase==Phase::Exit && p3_probe_after_ && t<p3_probe_after_) return;
+    if(phase!=Phase::Exit && !drain) {
+      if((p3_activated_ && t>=p3_activated_+45000) ||
+         (p3_output_at_ && t>=p3_output_at_+20000)) p3_stop_requested_=true;
+      const bool at_effect=phase==Phase::EffectObservation;
+      if(at_effect && !p3_stop_requested_ && v.pair_in_transit &&
+         t<p3_last_pair_until_ && t<p3_request_->identity.ticket.deadline) {
+        if(!p3_handover_at_) p3_handover_at_=t;
+        if(t-p3_handover_at_<1000) return; // observation only, no new frame
+      } else p3_handover_at_=0;
+      if(v.entry.current && (phase==Phase::Charge || at_effect))
+        p3_last_pair_until_=v.entry.context.observations_until;
+      if(at_effect && v.entry.current && v.observed_at>last_raw_)
+        p3_measured_=v.measured_discharge_w;
+      const bool valid=(at_effect?v.continuation_ok:sequence_.discharge_entry_allowed(v.entry,t,v.completion_ms)) &&
+                       p3_guard_.tick(t,v.entry.context);
+      if(!valid || p3_stop_requested_) {
+        if(busy_) return; // callback must drain the actual outstanding frame
+        // A short handover can wait at zero. No new frame is sent and
+        // the original deadlines continue. Never wait under positive load.
+        if(!p3_stop_requested_ && !p3_output_at_ && v.wait_for_sample &&
+           (phase==Phase::Entry || phase==Phase::ZeroObservation || phase==Phase::Charge) &&
+           p3_request_->entry_fits(t,v.completion_ms)) return;
+        p3_guard_.stop();
+        if(!p3_stop_ok(v,t) || v.entry.context.mode!=Mode::Remote ||
+           !sequence_.exit()) {fault("P3_STOP_NOT_ADMITTED");return;}
+        phase=sequence_.phase();
+      } else if(phase==Phase::ZeroObservation && v.zero_verified &&
+                v.observed_at>last_raw_ && v.observed_at<=t) {
+        p3_zero_seen_=true;
+        if(!sequence_.select_discharge(v.entry,t,v.completion_ms)) {
+          // No usable sink at zero. Do not send even the smallest step.
+          p3_stop_requested_=true;return;
+        }
+      } else if(phase==Phase::EffectObservation && v.effect_verified &&
+                v.observed_at>last_raw_ && v.observed_at<=t &&
+                std::isfinite(v.measured_discharge_w) && v.measured_discharge_w>0 &&
+                v.measured_discharge_w<=p3_request_->requested_discharge_mw/1000.0) {
+        const auto &r=p3_request_->identity;
+        if(!p3_guard_.event(t,v.entry.context,r.ticket,Event::RawMatch) ||
+           !p3_guard_.event(t,v.entry.context,r.ticket,Event::EffectMatch) ||
+           !sequence_.effect_observed()) {fault("P3_EFFECT_SEQUENCE");return;}
+        p3_effect_seen_=true;p3_measured_=v.measured_discharge_w;
+        // First commissioning proof stops after an independent effect
+        // observation, not after an unnecessary five-minute hold.
+        p3_stop_requested_=true;return;
+      }
+    }
+    if(busy_ || !sequence_.next()) return;
+    if(sequence_.phase()==Phase::Exit && !p3_stop_ok(v,t)) {fault("P3_STOP_WINDOW");return;}
+    const auto &op=*sequence_.next();auto p=op.pdu();
+    busy_=true;wire_sent_=false;
+    if(!Base::queue_pdu(std::span<const uint8_t>(p.data(),op.size()))) fault("P3_QUEUE_REJECTED");
+  }
+  bool p3_before_wire(uint8_t addr,std::span<const uint8_t> pdu,uint64_t wire_us) {
+    if(!p3_request_ || !p3_provider_ || !p3_submitted_) return false;
+    auto v=p3_provider_(*p3_request_);const auto t=now();const auto *op=sequence_.next();
+    if(p3_rechecking_) return busy_ && !wire_sent_ && addr==slave_ &&
+      sequence_.phase()==Phase::NativeObservation && v.entry.correlated &&
+      p3_read_native_.match_request(pdu) && p3_request_->confirmation_fits(t) &&
+      v.completion_ms>wire_us/1000+(wire_us%1000!=0) &&
+      v.completion_ms<p3_request_->finish_by_ms-t;
+    bool ok=busy_ && !wire_sent_ && addr==slave_ && op && op->match_request(pdu);
+    if(ok && !op->write && sequence_.phase()!=Phase::Exit &&
+       ((op->reg==1100 && p3_activation_ack_) || (op->reg==1109 && p3_output_at_))) {
+      return v.entry.correlated && v.entry.bound.matches(*p3_request_) &&
+             v.completion_ms>wire_us/1000+(wire_us%1000!=0) &&
+             p3_request_->stop_fits(t,v.completion_ms);
+    }
+    if(sequence_.phase()==Phase::Exit) ok=ok && p3_stop_ok(v,t,wire_us) &&
+      (!op->write || v.entry.context.mode==Mode::Remote);
+    else {
+      if(ok && (p3_stop_requested_ || !sequence_.discharge_entry_allowed(v.entry,t,v.completion_ms) ||
+         (p3_activated_ && t>=p3_activated_+45000))) {
+        // The hub will retire this unsent frame. Only its exact callback
+        // may release busy_ and allow the stop-only path to proceed.
+        p3_retired_=true;
+        if(!v.wait_for_sample || p3_output_at_ || (p3_activated_ && t>=p3_activated_+45000))
+          p3_stop_requested_=true;
+        return false;
+      }
+      ok=ok && v.completion_ms>wire_us/1000+(wire_us%1000!=0) && p3_guard_.tick(t,v.entry.context);
+      if(ok && first_) ok=p3_guard_.before_send(t,v.entry.context,p3_request_->identity.ticket);
+    }
+    if(!ok) {remember_fault("P3_PRE_WIRE_DENIED");p3_guard_.stop();sequence_.fault();}
+    return ok;
+  }
+  void p3_sent(uint8_t addr,std::span<const uint8_t> request) {
+    if(p3_rechecking_ && busy_ && addr==slave_ && p3_read_native_.match_request(request)) {
+      wire_sent_=true;return;
+    }
+    const auto *op=sequence_.next();
+    if(!p3_request_ || !busy_ || addr!=slave_ || !op || !op->match_request(request)) {
+      fault("P3_SENT_CORRELATION");return;
+    }
+    wire_sent_=true;
+    if(op->write && op->reg==1109 && op->value) p3_output_at_=now();
+    if(first_ && sequence_.phase()!=Phase::Exit) {
+      auto v=p3_provider_(*p3_request_);
+      if(!p3_guard_.event(now(),v.entry.context,p3_request_->identity.ticket,Event::Sent))
+        fault("P3_SENT_GUARD");
+    }
+  }
+  void p3_response(uint8_t addr,std::span<const uint8_t> request,std::span<const uint8_t> response) {
+    if(!p3_request_ || !p3_provider_) {fault("P3_RESPONSE_IDENTITY");return;}
+    const auto t=now();auto v=p3_provider_(*p3_request_);const auto *op=sequence_.next();
+    if(p3_rechecking_) {
+      if(!busy_ || !wire_sent_ || addr!=slave_ || !v.entry.correlated ||
+         !p3_read_native_.match_request(request) || !p3_read_native_.match_response(response) ||
+         !p3_request_->confirmation_fits(t) || v.request_counter<=p3_native_id_) {
+        fault("P3_NATIVE_RECHECK_INVALID");return;
+      }
+      p3_rechecked_at_=t;p3_rechecking_=busy_=wire_sent_=false;return;
+    }
+    const bool exiting=sequence_.phase()==Phase::Exit;
+    // Already sent transactions do not need a second completion reserve.
+    const bool qualified=(exiting || (op && !op->write && (p3_activation_ack_ || p3_output_at_)))?
+      (v.entry.bound.matches(*p3_request_) && v.entry.correlated && t<p3_request_->stop_by_ms):
+      (v.entry.bound.matches(*p3_request_) && v.entry.correlated && t<p3_request_->identity.ticket.deadline);
+    if(!busy_ || !wire_sent_ || addr!=slave_ || !op || !qualified) {fault("P3_RESPONSE_EVIDENCE");return;}
+    const bool read=!op->write;
+    const auto reg=op->reg;
+    if(exiting && read && op->match_request(request) && response.size()==4 &&
+       response[0]==3 && response[1]==2 && response[2]==0 && response[3]==1) {
+      // Mode-off was acknowledged. A delayed transition only permits
+      // bounded FC03 re-observation, never a repeated FC16.
+      p3_probe_after_=t+5000;busy_=wire_sent_=false;return;
+    }
+    if(!sequence_.response(request,response)) {fault("P3_RESPONSE_MISMATCH");return;}
+    if(reg==1100 && !exiting) {
+      if(read) p3_activated_=t;
+      else p3_activation_ack_=true;
+    }
+    if(first_ && !exiting) {
+      if(read || !p3_guard_.event(t,v.entry.context,p3_request_->identity.ticket,Event::Ack)) {
+        fault("P3_ACK_GUARD");return;
+      }
+      first_=false;
+    }
+    if(read) {
+      last_raw_=t;
+      if(exiting) {p3_native_raw_at_=t;p3_native_id_=v.request_counter;}
+    }
+    busy_=wire_sent_=false;
+  }
   Ticket issue_kind(bool zero,const Scope *scope=nullptr) {
+    if(p3_selected_) return {};
     auto v=sample();
     if (!(zero?v.zero_trial_authorized:v.profile_verified) || !transport_ok(v,zero) || busy_ || pending_ ||
         (zero && (!scope || !(v.context.scope==*scope) || sequence_.phase()!=Phase::Locked))) return {};
@@ -437,6 +689,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
            v.completion_ms>0 && t<v.exit_until && v.completion_ms<v.exit_until-t;
   }
   bool authorize_before_wire(uint8_t addr,std::span<const uint8_t> pdu,uint64_t wire_us) override {
+    if(p3_selected_) return p3_before_wire(addr,pdu,wire_us);
     auto v=sample();const auto t=now();const auto *op=sequence_.next();
     if (expiry_probe_pending_ && sequence_.phase()==Phase::ExpiryObservation) {
       const bool correlated=busy_ && !wire_sent_ && passive_probe_matches(addr,pdu);
@@ -469,6 +722,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     return ok;
   }
   void on_sent(uint8_t addr,std::span<const uint8_t> request) override {
+    if(p3_selected_) {p3_sent(addr,request);return;}
     auto v=sample();const auto *op=sequence_.next();
     if (expiry_probe_pending_ && sequence_.phase()==Phase::ExpiryObservation) {
       if (!busy_ || !passive_probe_matches(addr,request)) {fault("PASSIVE_SENT_CORRELATION",&v);return;}
@@ -485,6 +739,7 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     }
   }
   void on_response(uint8_t addr,std::span<const uint8_t> request,std::span<const uint8_t> response) override {
+    if(p3_selected_) {p3_response(addr,request,response);return;}
     auto v=sample();const auto t=now();const auto *op=sequence_.next();
     if (expiry_probe_pending_ && sequence_.phase()==Phase::ExpiryObservation) {
       const auto p=probe_;
@@ -544,6 +799,13 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     }
   }
   void on_not_sent(uint8_t addr,std::span<const uint8_t> request) override {
+    if(p3_selected_) {
+      const auto *step=sequence_.next();
+      if(p3_retired_ && busy_ && !wire_sent_ && addr==slave_ && step && step->match_request(request)) {
+        p3_retired_=busy_=false;return;
+      }
+      fault("P3_NOT_SENT");return;
+    }
     const auto *op=sequence_.next();
     if(handover_retired_ && busy_ && !wire_sent_ && pending_ && zero_ticket_ &&
        expiry_probe_pending_ && sequence_.phase()==Phase::ExpiryObservation &&
@@ -570,14 +832,15 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
     first_fault_phase_=prior==Phase::Fault?sequence_.phase():prior;
     first_fault_reg_=reg?reg:(sequence_.next()?sequence_.next()->reg:
         (probe_==Probe::ActivationCountdown?1101:probe_==Probe::None?0:1100));
-    first_fault_deadline_=pending_?pending_->request.ticket.deadline:0;
+    first_fault_deadline_=p3_request_?p3_request_->identity.ticket.deadline:
+      (pending_?pending_->request.ticket.deadline:0);
     first_fault_provider_reason_=v?v->provider_reason:"NOT_SAMPLED";
     first_fault_source_until_=v?v->context.observations_until:0;
     first_fault_policy_until_=v?v->context.policy_until:0;
     first_fault_completion_ms_=v?v->completion_ms:0;first_fault_wire_sent_=wire_sent_;
   }
   void fault(const char *reason="DRIVER_FAULT",const Evidence *v=nullptr){
-    remember_fault(reason,v);guard_.stop();sequence_.fault();pending_.reset();busy_=wire_sent_=expiry_probe_pending_=handover_retired_=false;Base::clear_tx_queue_for_device();
+    remember_fault(reason,v);if(p3_selected_) p3_guard_.stop();guard_.stop();sequence_.fault();pending_.reset();busy_=wire_sent_=expiry_probe_pending_=handover_retired_=false;Base::clear_tx_queue_for_device();
   }
   uint8_t slave_;
   EnvelopeFixture guard_;
@@ -596,6 +859,17 @@ class Driver final : private esphome::modbus::ModbusClientDevice {
   unsigned host_handover_retire_count_{};
 #endif
   ReturnCheck check_{};
+  Guard p3_guard_;
+  Id boot_{};
+  DischargeProvider p3_provider_;
+  std::optional<DischargeRequest> p3_request_;
+  Time p3_native_raw_at_{},p3_activated_{},p3_output_at_{},p3_probe_after_{};
+  uint64_t p3_native_id_{};
+  double p3_measured_{};
+  static constexpr Op p3_read_native_{1100,0,false,false};
+  Time p3_rechecked_at_{},p3_last_pair_until_{},p3_handover_at_{};
+  bool p3_rechecking_{},p3_activation_ack_{},p3_retired_{};
+  bool p3_selected_{},p3_submitted_{},p3_stop_requested_{},p3_effect_seen_{},p3_native_seen_{},p3_zero_seen_{};
   const char *first_fault_reason_{},*first_fault_provider_reason_{};
   Time first_fault_at_{},first_fault_deadline_{},first_fault_source_until_{},first_fault_policy_until_{},
        first_fault_completion_ms_{};

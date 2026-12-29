@@ -77,7 +77,7 @@ def ha_packet(captured=None,token='a'*32):
     return env.from_string(template).render().strip()
 
 
-async def scenario(fd,zero=False,expiry=None,handover=None,power500=None):
+async def scenario(fd,zero=False,expiry=None,handover=None,power500=None,discharge=False):
     physical=bool(expiry and expiry.startswith("physical"))
     slow=expiry=="physical_slow"
     missing_reply=expiry=="physical_timeout"
@@ -196,6 +196,61 @@ async def scenario(fd,zero=False,expiry=None,handover=None,power500=None):
             print("P2 HA TEMPLATE + NATIVE ATTRIBUTE RECEIVE AND CLOCK CATCHUP PASS")
         boot=status["boot"]
         scope=dict(owner="9",generation="1",session="41",revisions=["1","2","3","4","5"])
+        if discharge:
+            s=await call("discharge_status")
+            assert s["p3_provider"] and s["synthetic"],s
+            ticket=await call("prepare_discharge",scope)
+            assert ticket["accepted"],ticket
+            payload=dict(scope,boot=boot,challenge=ticket["challenge"],
+                         deadline=ticket["deadline"],sequence="1",
+                         requested_discharge_mw=ticket["requested_discharge_mw"],
+                         target_soc_milli_pct=ticket["target_soc_milli_pct"],
+                         started_ms=ticket["p3_started_ms"],
+                         stop_by_ms=ticket["p3_stop_by_ms"],finish_by_ms=ticket["p3_finish_by_ms"])
+            for bad in (dict(payload,requested_discharge_mw=500001),
+                        dict(payload,finish_by_ms=str(int(payload["finish_by_ms"])+1)),
+                        dict(payload,sequence="2")):
+                assert not (await call("submit_discharge",bad))["accepted"],bad
+            quiet(fd)
+            assert (await call("submit_discharge",payload))["accepted"]
+            def write(reg,value):
+                expect(fd,[126,16,reg>>8,reg&255,0,1,2,value>>8,value&255],8)
+                os.write(fd,frame([126,16,reg>>8,reg&255,0,1]))
+            def read(reg,value):
+                expect(fd,[126,3,reg>>8,reg&255,0,1],8)
+                os.write(fd,frame([126,3,2,value>>8,value&255]))
+            def pair(reg,value):
+                write(reg,value)
+                read(reg,value)
+            pair(1101,10)
+            pair(1104,1)
+            read(1105,2)
+            read(1110,800)
+            pair(1109,0)
+            pair(1100,1)
+            read(1101,10)
+            if discharge=="stop":
+                assert (await call("stop_discharge",payload))["accepted"]
+            else:
+                pair(1109,33)
+            write(1100,0)
+            if discharge=="delayed":
+                read(1100,1)
+                quiet(fd,.5)
+            read(1100,0)
+            for _ in range(50):
+                s=await call("discharge_status")
+                if s["p3_native_observed"]:
+                    break
+                await asyncio.sleep(.05)
+            assert s["p3_native_observed"] and s["synthetic"],s
+            assert s["p3_effect_observed"] == (discharge not in ("loss","stop")),s
+            assert s["p3_applied_w"]==(0 if discharge=="stop" else 495),s
+            assert not (await call("submit_discharge",payload))["accepted"]
+            assert not (await call("stop_discharge",payload))["accepted"]
+            quiet(fd,.5)
+            print("P3 DISCHARGE DUMMY RTU PASS: bounded candidate + verified explicit stop; synthetic only")
+            return
         for bad in (dict(scope,owner="09"),dict(scope,owner="18446744073709551616"),
                     dict(scope,revisions=["1"]),dict(scope,generation="2")):
             assert not (await call("prepare",bad))["accepted"]
@@ -613,6 +668,9 @@ try:
         env.pop("EMS_P2_EXPIRY_CASE",None)
         env.pop("EMS_P2_HANDOVER_CASE",None)
         env.pop("EMS_P3_500_CASE",None)
+        env.pop("EMS_P3_DISCHARGE_CASE",None)
+        discharge=next((x.split("=",1)[-1] for x in sys.argv[2:] if x.startswith("--discharge")),None)
+        if discharge: env["EMS_P3_DISCHARGE_CASE"]=discharge
         power500=next((a.split("=",1)[1] for a in sys.argv[2:] if a.startswith("--power500=")),None)
         if power500:
             assert power500 in ("normal","deadline","loss","ambiguous")
@@ -623,7 +681,7 @@ try:
         proc=subprocess.Popen(["stdbuf","-oL","-eL",str(program)],stdout=logs,stderr=subprocess.STDOUT,env=env)
         try:
             asyncio.run(scenario(master,zero=bool(expiry or handover) or '--zero' in sys.argv[2:],
-                                 expiry=expiry,handover=handover,power500=power500))
+                                 expiry=expiry,handover=handover,power500=power500,discharge=discharge))
         finally:
             proc.terminate()
             try:

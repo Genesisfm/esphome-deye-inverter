@@ -7,6 +7,7 @@
 #include <optional>
 #include <limits>
 #include <span>
+#include "ems_remote_guard_fixture.h"
 
 namespace ems_m3b {
 struct Plan {
@@ -54,6 +55,80 @@ inline std::optional<DischargeCandidate> encode_discharge_candidate(
   if (!magnitude) return {};
   return DischargeCandidate{magnitude};
 }
+// P3 receiver-side typed, one-shot time/identity contract. Separate from
+// charge and P2 zero envelopes. No client-supplied transport or source grant.
+struct DischargeRequest {
+  ems_remote_fixture::Request identity{};
+  uint32_t requested_discharge_mw{}, target_soc_milli_pct{};
+  uint64_t started_ms{}, stop_by_ms{}, finish_by_ms{};
+  bool valid() const {
+    const auto &t=identity.ticket;
+    return t.valid() && t.scope.valid() && identity.sequence==1 &&
+      requested_discharge_mw>0 && requested_discharge_mw<=500000 &&
+      requested_discharge_mw%1000==0 && target_soc_milli_pct>0 &&
+      target_soc_milli_pct<=100000 && target_soc_milli_pct%100==0 &&
+      started_ms<t.deadline && t.deadline<stop_by_ms &&
+      stop_by_ms<finish_by_ms && finish_by_ms-started_ms<=300000;
+  }
+  bool matches(const DischargeRequest &r) const {
+    return identity.ticket==r.identity.ticket && identity.sequence==r.identity.sequence &&
+      requested_discharge_mw==r.requested_discharge_mw &&
+      target_soc_milli_pct==r.target_soc_milli_pct &&
+      started_ms==r.started_ms && stop_by_ms==r.stop_by_ms && finish_by_ms==r.finish_by_ms;
+  }
+  // The actual provider chooses the immutable entry deadline, including
+  // enough time for a separate stop transaction and native read/confirmation.
+  // A read/ACK cannot extend any of these absolute receiver clocks.
+  bool entry_fits(uint64_t now,uint64_t completion) const {
+    return valid() && now>=started_ms && now<identity.ticket.deadline &&
+      completion>0 && completion<identity.ticket.deadline-now;
+  }
+  bool stop_fits(uint64_t now,uint64_t completion) const {
+    return valid() && now>=started_ms && now<stop_by_ms &&
+      completion>0 && completion<stop_by_ms-now;
+  }
+  bool confirmation_fits(uint64_t now) const {
+    return valid() && now>=started_ms && now<finish_by_ms;
+  }
+};
+// All values here are provider-owned qualified inputs, not a received
+// command, stale diagnostic row, or guessed conversion of net AC to DC.
+// Production providers must preserve the older direction/thermal/BMS/EV/
+// phase/export checks; this structure's default is not an authority grant.
+struct DischargeEvidence {
+  ems_remote_fixture::Context context{};
+  DischargeRequest bound{};
+  double sink_dc_w{}, dcl_a{}, native_discharge_cap_a{}, voltage_floor_v{};
+  double pack1_soc{}, pack2_soc{}, reserve_soc{};
+  uint16_t watchdog{}, unchanged_soc_raw{};
+  bool approved{}, correlated{}, current{}, defer_sink_until_zero{};
+  // Enter at zero only. Under TOU the inverter itself may be feeding the
+  // whole load. Its pre-entry P1 import is not the post-zero load budget.
+  std::optional<DischargeCandidate> admission(const DischargeRequest &r,
+                                              uint64_t now,uint64_t completion) const {
+    if(!defer_sink_until_zero) return candidate(r,now,completion);
+    auto upper=*this;
+    upper.sink_dc_w=r.requested_discharge_mw/1000.0;
+    return upper.candidate(r,now,completion); // staging ceiling only
+  }
+  std::optional<DischargeCandidate> candidate(const DischargeRequest &r,
+                                               uint64_t now,uint64_t completion) const {
+    if(!approved || !correlated || !current || !bound.matches(r) ||
+       !(context.scope==r.identity.ticket.scope) || !context.fresh(now) ||
+       !context.transport_drained || !r.entry_fits(now,completion) ||
+       completion>=context.observations_until-now ||
+       completion>=context.policy_until-now ||
+       watchdog<10 || watchdog>18000 ||
+       uint64_t(watchdog)*1000>=r.finish_by_ms-r.stop_by_ms ||
+       completion>=r.stop_by_ms-r.identity.ticket.deadline ||
+       uint32_t(unchanged_soc_raw)*100!=r.target_soc_milli_pct ||
+       !std::isfinite(pack1_soc) || !std::isfinite(pack2_soc) ||
+       pack1_soc>100 || pack2_soc>100 || voltage_floor_v<16 || voltage_floor_v>70) return {};
+    return encode_discharge_candidate(r.requested_discharge_mw/1000.0,sink_dc_w,dcl_a,
+      native_discharge_cap_a,voltage_floor_v,std::min(pack1_soc,pack2_soc),reserve_soc);
+  }
+};
+
 // Operator admission window is only for initiating the one-shot entry.
 inline bool physical_arm_open(uint64_t now,uint64_t arm_at) {
   return now>=arm_at && now-arm_at<30000;
@@ -160,7 +235,37 @@ class Sequence {
     if (phase_!=Phase::Locked || !p.valid() || discharge_used_) return false;
     return stage(p,false);
   }
-  // Candidate sequence only; no receiver/API admission currently exists.
+  // Qualified entry uses the same Sequence and its one-shot operation order.
+  bool begin_discharge_trial(const DischargeRequest &r,const DischargeEvidence &e,
+                             uint64_t now,uint64_t completion) {
+    if(e.context.mode!=ems_remote_fixture::Mode::Native || !e.context.native_baseline) return false;
+    auto d=e.admission(r,now,completion);
+    if(!d || !begin_discharge_candidate(*d,e.watchdog,e.unchanged_soc_raw)) return false;
+    discharge_request_=r;return true;
+  }
+  // Same immutable envelope and current local admission must still qualify
+  // before every new entry/nonzero frame. A reduced budget cannot enlarge the
+  // setpoint or silently continue an over-budget candidate.
+  bool discharge_entry_allowed(const DischargeEvidence &e,uint64_t now,uint64_t completion) const {
+    if(!discharge_request_ || !discharge_candidate_ ||
+       (phase_!=Phase::Entry && phase_!=Phase::Charge && phase_!=Phase::ZeroObservation &&
+        phase_!=Phase::EffectObservation)) return false;
+    auto d=(phase_==Phase::Entry || phase_==Phase::ZeroObservation)
+      ? e.admission(*discharge_request_,now,completion)
+      : e.candidate(*discharge_request_,now,completion);
+    return d && d->magnitude>=plan_.magnitude;
+  }
+  // Bind the sole possible positive setpoint to a post-entry sample.
+  // Never increase the staged maximum even if the DCL has risen.
+  bool select_discharge(const DischargeEvidence &e,uint64_t now,uint64_t completion) {
+    if(phase_!=Phase::ZeroObservation || !discharge_request_ ||
+       e.context.mode!=ems_remote_fixture::Mode::Remote) return false;
+    auto d=e.candidate(*discharge_request_,now,completion);
+    if(!d) return false;
+    plan_.magnitude=std::min(plan_.magnitude,d->magnitude);
+    return zero_observed();
+  }
+  unsigned discharge_watts() const { return discharge_candidate_?unsigned(plan_.magnitude)*15:0; }
   // Reuse activation-last and unchanged native mode-2/SOC readbacks.
   // The actual nonzero mode-2 behavior must still be measured.
   bool begin_discharge_candidate(const DischargeCandidate &d,uint16_t watchdog,uint16_t unchanged_soc) {
@@ -219,7 +324,8 @@ class Sequence {
     // Caller must independently authorize the exit contract and have a clean,
     // idle bus. Never insert an exit behind an ambiguous in-flight frame.
     if (phase_!=Phase::Active && phase_!=Phase::ZeroObservation &&
-        phase_!=Phase::ZeroHold && phase_!=Phase::EffectObservation) return false;
+        phase_!=Phase::ZeroHold && phase_!=Phase::EffectObservation &&
+        !(discharge_candidate_ && (phase_==Phase::Entry || phase_==Phase::Charge))) return false;
     reset(Phase::Exit); pair(1100,0); return true;
   }
   bool native_observed() {
@@ -266,6 +372,7 @@ class Sequence {
   std::array<Op,16> ops_{};
   size_t index_{},size_{};
   Plan plan_{};
+  std::optional<DischargeRequest> discharge_request_;
   bool zero_only_{}, refreshed_{}, discharge_candidate_{}, discharge_used_{};
   Phase phase_{Phase::Locked};
 };

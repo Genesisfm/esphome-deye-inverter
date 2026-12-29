@@ -11,3 +11,14 @@ text_sensor:
         - lambda: |-
             const auto time = id(esptime).now();
             id(ems_remote_receiver).observe_p2(x, time.is_valid() ? int64_t(time.timestamp) : 0);
+  # P3 supplemental measurements; absence does not alter P2.
+  - platform: homeassistant
+    id: ems_p3_ha_packet
+    entity_id: sensor.ems_p3_observation
+    attribute: packet
+    internal: true
+    on_value:
+      then:
+        - lambda: |-
+            const auto time = id(esptime).now();
+            id(ems_remote_receiver).observe_p3(x, time.is_valid() ? int64_t(time.timestamp) : 0);
