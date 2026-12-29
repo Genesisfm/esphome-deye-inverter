@@ -60,6 +60,12 @@ class Receiver {
   }
   void invalidate() {current_.reset();previous_.reset();}
   bool present() const {return current_.has_value();}
+  bool waiting_for_pair(const ems_p2::SourceWindow &w) const {
+    // Only the order P2 first, P3 still in transit. A malformed, future
+    // or mismatched newer P3 frame is never treated as a handover.
+    return current_ && w.frame.captured>current_->frame.captured &&
+           w.frame.token!=current_->frame.token;
+  }
   std::optional<Observation> observe(const ems_p2::SourceWindow &w,int64_t wall,uint64_t mono) const {
     const auto pick=[&](const std::optional<Received> &s) {
       return s && s->frame.token==w.frame.token &&

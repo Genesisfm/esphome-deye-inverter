@@ -1116,86 +1116,17 @@ class Runtime final : public esphome::Component {
     return nullptr;
   }
   ems_m3b::DischargeRuntimeEvidence p3_sample(const ems_m3b::DischargeRequest &r) {
-    using P=ems_m3b::Phase;
     ems_m3b::DischargeRuntimeEvidence v{};
     if(!p3_mode_ || !p2_armed_ || !p3_bound_ || !p3_bound_->matches(r) ||
        !p2_inputs_ || !candidate_ || !p2_transport_ready()) return v;
     const auto t=esphome::millis_64();
     const auto n=p2_inputs_();const auto phase=candidate_->phase();
-    auto &e=v.entry;auto &c=e.context;
-    e.bound=*p3_bound_;c.scope=p2_scope_;c.policy_until=p2_expiry_;
-    e.correlated=n.bus[8] && !n.bus[2] && !n.bus[3] && !n.bus[4];
-    c.transport_drained=e.correlated;
-    c.mode=(!n.remote[1] || !n.remote[2])?Mode::Unknown:
-      n.remote[0]==0?Mode::Native:n.remote[0]==1?Mode::Remote:Mode::Unknown;
-    v.request_counter=n.bus[0];
-    v.completion_ms=hub_->p2_trial_completion_ms();
-    v.stop_until=r.stop_by_ms;
-    // The activation FC03 and clean transport permit only the matching
-    // mode-off and verification reads, also after heartbeat or source loss.
-    v.stop_authorized=e.correlated && candidate_->discharge_activated_at() &&
-      t<r.stop_by_ms && c.mode!=Mode::Unknown;
-    if(!e.correlated || !r.confirmation_fits(t) || !native_ok(n)) return v;
-    const bool native_stage=phase==P::NativeObservation;
-    const bool baseline=phase==P::Locked || (phase==P::Entry && !candidate_->discharge_activated_at());
-    if(phase==P::Locked && (!fresh_word(n,0,t) || c.mode!=Mode::Native ||
-       !fresh_word(n,3,t) || n.remote[9]!=2 ||
-       !fresh_word(n,6,t) || n.remote[18]!=p2_soc_)) return v;
-    const auto w=p2_.qualified_window(n.wall,t,n.heartbeat,!native_stage,baseline);
-    if(!w || (phase==P::Locked && !p2_.stable_baseline(*w))) return v;
-    const auto o=p3_source_.observe(*w,n.wall,t);
-    if(!o) {
-      // No new power grant. Allow an asynchronous sensor handover at
-      // zero only. Under load missing evidence requests mode-off.
-      v.wait_for_sample=p3_source_.present() && !candidate_->discharge_output_at();
-      if(!native_stage) p3_outcome_="P3_WAIT_FOR_MATCHING_JK_P1";
-      return v;
-    }
-    if(!native_stage) {
-      if(const auto *block=ems_p3::limits(*o)) {p3_outcome_=block;return v;}
-    }
-    c.authorized=!p2_cancelled_;c.checks_ok=c.local_ok=c.owner_clear=true;
-    c.native_baseline=baseline ||
-      (native_stage && candidate_->discharge_native_read_at() && candidate_->discharge_native_id() &&
-       fresh_word(n,0,t) && c.mode==Mode::Native &&
-       n.remote[2]>=candidate_->discharge_native_id() && n.bus[21]<candidate_->discharge_native_id() &&
-       n.remote[1]-1+1000>=candidate_->discharge_native_read_at());
-    c.observations_until=o->valid_until_ms;
-    e.approved=!p2_cancelled_;e.current=true;e.defer_sink_until_zero=true;
-    e.pack1_soc=o->pack1_soc;e.pack2_soc=o->pack2_soc;e.reserve_soc=30;
-    e.dcl_a=n.dcl;e.native_discharge_cap_a=n.cap109;e.voltage_floor_v=40;
-    e.watchdog=60;e.unchanged_soc_raw=p2_soc_;
-    v.measured_discharge_w=o->discharge_w;
-    v.observed_at=std::min(o->sample_at_ms,o->phase_at_ms);
-    const bool post=v.observed_at>candidate_->last_raw_read_at();
-    const bool remote=c.mode==Mode::Remote && fresh_word(n,0,t) && candidate_->discharge_activated_at();
-    v.wait_for_sample=o->valid_until_ms<=t+v.completion_ms;
-    if(phase==P::ZeroObservation || phase==P::Charge) {
-      if(!remote) {e.approved=false;v.wait_for_sample=false;return v;}
-      const bool at_zero=near_zero(*w) && post && !p2_.pending();
-      v.zero_verified=at_zero;
-      e.sink_dc_w=at_zero?ems_p3::sink(*o):0.;
-      if(phase==P::Charge && !at_zero) {
-        v.wait_for_sample=p2_.pending() && near_zero(*w);
-        e.approved=false;
-      }
-      p3_outcome_=!at_zero?"P3_WAIT_ZERO":e.sink_dc_w>0?"P3_ZERO_OBSERVED":"P3_NO_MEASURABLE_SINK";
-    }
-    if(phase==P::EffectObservation) {
-      const auto watts=candidate_->discharge_applied();
-      const bool bounded=remote && watts>0 && watts<=std::min(n.dcl,n.cap109)*40 &&
-        o->minimum_import_w>0 && o->pack1_current<=1 && o->pack2_current<=1 &&
-        o->discharge_w<=500 && o->discharge_w>=-(o->pack1_voltage+o->pack2_voltage);
-      v.continuation_ok=bounded && !p2_cancelled_;
-      v.effect_verified=bounded && post && !p2_.pending() && ems_p3::measured_effect(*o,watts);
-      p3_outcome_=!bounded?"P3_POWER_OR_DIRECTION_LIMIT":
-        v.effect_verified?"P3_EFFECT_OBSERVED":"P3_WAIT_EFFECT";
-    }
-    if(native_stage) {
-      v.native_verified=c.native_baseline && p2_native_at_ && !p2_.pending();
-      v.observed_at=p2_native_at_;
-    }
-    return v;
+    if(!(p2_scope_==r.identity.ticket.scope) || p2_expiry_!=r.finish_by_ms) return v;
+    const ems_m3b::TrialInput i{phase,t,hub_->p2_trial_completion_ms(),
+      candidate_->discharge_activated_at(),candidate_->discharge_output_at(),
+      candidate_->last_raw_read_at(),candidate_->discharge_native_read_at(),p2_native_at_,
+      candidate_->discharge_native_id(),candidate_->discharge_applied(),p2_soc_,p2_cancelled_};
+    return ems_m3b::physical_discharge_evidence(r,i,n,p2_,p3_source_,p3_outcome_);
   }
   ems_m3b::Evidence p2_sample() {
     using P=ems_m3b::Phase;using O=ems_m3b::Evidence::Observation;
