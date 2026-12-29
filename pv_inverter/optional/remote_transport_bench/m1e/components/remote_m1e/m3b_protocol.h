@@ -101,7 +101,16 @@ struct DischargeEvidence {
   double sink_dc_w{}, dcl_a{}, native_discharge_cap_a{}, voltage_floor_v{};
   double pack1_soc{}, pack2_soc{}, reserve_soc{};
   uint16_t watchdog{}, unchanged_soc_raw{};
-  bool approved{}, correlated{}, current{};
+  bool approved{}, correlated{}, current{}, defer_sink_until_zero{};
+  // Enter at zero only. Under TOU the inverter itself may be feeding the
+  // whole load. Its pre-entry P1 import is not the post-zero load budget.
+  std::optional<DischargeCandidate> admission(const DischargeRequest &r,
+                                              uint64_t now,uint64_t completion) const {
+    if(!defer_sink_until_zero) return candidate(r,now,completion);
+    auto upper=*this;
+    upper.sink_dc_w=r.requested_discharge_mw/1000.0;
+    return upper.candidate(r,now,completion); // staging ceiling only
+  }
   std::optional<DischargeCandidate> candidate(const DischargeRequest &r,
                                                uint64_t now,uint64_t completion) const {
     if(!approved || !correlated || !current || !bound.matches(r) ||
@@ -227,11 +236,10 @@ class Sequence {
     return stage(p,false);
   }
   // Qualified entry uses the same Sequence and its one-shot operation order.
-  // The runtime has not yet connected a physical P3 provider.
   bool begin_discharge_trial(const DischargeRequest &r,const DischargeEvidence &e,
                              uint64_t now,uint64_t completion) {
     if(e.context.mode!=ems_remote_fixture::Mode::Native || !e.context.native_baseline) return false;
-    auto d=e.candidate(r,now,completion);
+    auto d=e.admission(r,now,completion);
     if(!d || !begin_discharge_candidate(*d,e.watchdog,e.unchanged_soc_raw)) return false;
     discharge_request_=r;return true;
   }
@@ -242,10 +250,22 @@ class Sequence {
     if(!discharge_request_ || !discharge_candidate_ ||
        (phase_!=Phase::Entry && phase_!=Phase::Charge && phase_!=Phase::ZeroObservation &&
         phase_!=Phase::EffectObservation)) return false;
-    auto d=e.candidate(*discharge_request_,now,completion);
+    auto d=(phase_==Phase::Entry || phase_==Phase::ZeroObservation)
+      ? e.admission(*discharge_request_,now,completion)
+      : e.candidate(*discharge_request_,now,completion);
     return d && d->magnitude>=plan_.magnitude;
   }
-  // Candidate sequence only; no receiver/API admission currently exists.
+  // Bind the sole possible positive setpoint to a post-entry sample.
+  // Never increase the staged maximum even if the DCL has risen.
+  bool select_discharge(const DischargeEvidence &e,uint64_t now,uint64_t completion) {
+    if(phase_!=Phase::ZeroObservation || !discharge_request_ ||
+       e.context.mode!=ems_remote_fixture::Mode::Remote) return false;
+    auto d=e.candidate(*discharge_request_,now,completion);
+    if(!d) return false;
+    plan_.magnitude=std::min(plan_.magnitude,d->magnitude);
+    return zero_observed();
+  }
+  unsigned discharge_watts() const { return discharge_candidate_?unsigned(plan_.magnitude)*15:0; }
   // Reuse activation-last and unchanged native mode-2/SOC readbacks.
   // The actual nonzero mode-2 behavior must still be measured.
   bool begin_discharge_candidate(const DischargeCandidate &d,uint16_t watchdog,uint16_t unchanged_soc) {
@@ -304,7 +324,8 @@ class Sequence {
     // Caller must independently authorize the exit contract and have a clean,
     // idle bus. Never insert an exit behind an ambiguous in-flight frame.
     if (phase_!=Phase::Active && phase_!=Phase::ZeroObservation &&
-        phase_!=Phase::ZeroHold && phase_!=Phase::EffectObservation) return false;
+        phase_!=Phase::ZeroHold && phase_!=Phase::EffectObservation &&
+        !(discharge_candidate_ && (phase_==Phase::Entry || phase_==Phase::Charge))) return false;
     reset(Phase::Exit); pair(1100,0); return true;
   }
   bool native_observed() {

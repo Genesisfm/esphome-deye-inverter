@@ -229,14 +229,23 @@ async def scenario(fd,zero=False,expiry=None,handover=None,power500=None,dischar
             pair(1109,0)
             pair(1100,1)
             read(1101,10)
-            pair(1109,33)
-            pair(1100,0)
+            if discharge=="stop":
+                assert (await call("stop_discharge",payload))["accepted"]
+            else:
+                pair(1109,33)
+            write(1100,0)
+            if discharge=="delayed":
+                read(1100,1)
+                quiet(fd,.5)
+            read(1100,0)
             for _ in range(50):
                 s=await call("discharge_status")
                 if s["p3_native_observed"]:
                     break
                 await asyncio.sleep(.05)
-            assert s["p3_effect_observed"] and s["p3_native_observed"] and s["synthetic"],s
+            assert s["p3_native_observed"] and s["synthetic"],s
+            assert s["p3_effect_observed"] == (discharge not in ("loss","stop")),s
+            assert s["p3_applied_w"]==(0 if discharge=="stop" else 495),s
             assert not (await call("submit_discharge",payload))["accepted"]
             assert not (await call("stop_discharge",payload))["accepted"]
             quiet(fd,.5)
@@ -660,8 +669,8 @@ try:
         env.pop("EMS_P2_HANDOVER_CASE",None)
         env.pop("EMS_P3_500_CASE",None)
         env.pop("EMS_P3_DISCHARGE_CASE",None)
-        discharge="--discharge" in sys.argv[2:]
-        if discharge: env["EMS_P3_DISCHARGE_CASE"]="1"
+        discharge=next((x.split("=",1)[-1] for x in sys.argv[2:] if x.startswith("--discharge")),None)
+        if discharge: env["EMS_P3_DISCHARGE_CASE"]=discharge
         power500=next((a.split("=",1)[1] for a in sys.argv[2:] if a.startswith("--power500=")),None)
         if power500:
             assert power500 in ("normal","deadline","loss","ambiguous")

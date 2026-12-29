@@ -1,4 +1,4 @@
-# Supervised zero-only with separate watchdog and explicit exit arms. Requires exact M1c overlay, remote API,
+# Supervised zero and separately armed, one-shot P3 discharge. Requires exact M1c overlay, remote API,
 # timing monitor, watchdog, readbacks and observation package. No boot arming.
 remote_m1e:
   id: ems_remote_receiver
@@ -64,10 +64,11 @@ script:
     mode: single
     parameters:
       explicit_exit: bool
+      discharge: bool
     then:
       - if:
           condition:
-            lambda: return id(ems_remote_receiver).p2_begin_preflight(explicit_exit);
+            lambda: return id(ems_remote_receiver).p2_begin_preflight(explicit_exit, discharge);
           then:
             - modbus_client.read_holding_registers:
                 modbus_id: ${ems_monitor_hub}
@@ -134,6 +135,7 @@ button:
       - script.execute:
           id: ems_p2_native_preflight
           explicit_exit: false
+          discharge: false
   - platform: template
     name: "EMS P2 Arm Explicit Exit - HMI TOU confirmed"
     entity_category: config
@@ -141,6 +143,15 @@ button:
       - script.execute:
           id: ems_p2_native_preflight
           explicit_exit: true
+          discharge: false
+  - platform: template
+    name: "EMS P3 Arm - HMI TOU confirmed"
+    entity_category: config
+    on_press:
+      - script.execute:
+          id: ems_p2_native_preflight
+          explicit_exit: true
+          discharge: true
   - platform: template
     name: "EMS P2 Reset Preflight"
     entity_category: config

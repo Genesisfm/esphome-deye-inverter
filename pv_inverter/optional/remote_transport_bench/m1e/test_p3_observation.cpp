@@ -20,6 +20,15 @@ int main() {
   auto o=receiver.observe(w,100,10000);
   assert(o && std::abs(o->discharge_w-471.6)<.01 && o->minimum_import_w==550);
   assert(o->sample_at_ms==8000 && o->valid_until_ms==21000);
+  assert(!limits(*o) && measured_effect(*o,495));
+  auto z=*o;z.discharge_w=32;
+  assert(!measured_effect(z,495) && sink(z)==518);
+  z.minimum_import_w=120;assert(sink(z)==0);
+  z.pack1_soc=30;assert(limits(z));
+  z=*o;z.discharge_w=-495;assert(!measured_effect(z,495));
+  z=*o;z.discharge_w=501;assert(!measured_effect(z,495));
+  z=*o;z.minimum_import_w=0;assert(!measured_effect(z,495));
+  assert(o->phase_at_ms==8000);
   assert(!receiver.offer(f,101,11000));
   assert(!receiver.observe(w,112,22000));
   auto next=f;next.captured=101;next.token=std::string(32,'b');

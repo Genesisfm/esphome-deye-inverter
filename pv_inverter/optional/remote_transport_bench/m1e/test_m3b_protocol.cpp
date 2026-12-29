@@ -119,6 +119,23 @@ int main() {
     invalid=e;invalid.bound.stop_by_ms=180001;assert(!s.discharge_entry_allowed(invalid,1000,3000));
     invalid=e;invalid.bound.identity.ticket.boot=112;assert(!s.discharge_entry_allowed(invalid,1000,3000));
     assert(!s.discharge_entry_allowed(e,10000,3000));
+    // Native TOU can cover the load. Only a fresh post-zero watt budget
+    // may select the positive word, and only downwards.
+    Sequence physical;e.defer_sink_until_zero=true;e.sink_dc_w=0;
+    assert(physical.begin_discharge_trial(q,e,1000,3000));
+    pair(physical,1101,60);pair(physical,1104,1);
+    ack(physical,1105,2,false);ack(physical,1110,800,false);
+    pair(physical,1109,0);pair(physical,1100,1);ack(physical,1101,60,false,true);
+    e.context.mode=Mode::Remote;
+    assert(!physical.select_discharge(e,2100,3000));
+    assert(!physical.next());
+    e.sink_dc_w=221;
+    assert(physical.select_discharge(e,2200,3000));
+    assert(physical.discharge_watts()==210);
+    e.sink_dc_w=205;
+    assert(!physical.discharge_entry_allowed(e,2300,3000));
+    assert(physical.exit());pair(physical,1100,0);
+    assert(physical.native_observed());
   }
   // P3 discharge-first: no charge Plan conversion, no hardware execution.
   {

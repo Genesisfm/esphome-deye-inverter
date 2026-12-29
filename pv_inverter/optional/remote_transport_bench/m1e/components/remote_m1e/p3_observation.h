@@ -19,8 +19,32 @@ struct Observation {
   double pack1_soc{},pack2_soc{},pack1_voltage{},pack2_voltage{};
   double pack1_current{},pack2_current{},discharge_w{},minimum_import_w{};
   std::array<double,3> phase_import_w{};
-  uint64_t valid_until_ms{},sample_at_ms{};
+  uint64_t valid_until_ms{},sample_at_ms{},phase_at_ms{};
 };
+// Both 16S packs must remain within the qualified cell range (>2.5 V).
+// Do not infer net direction or watts from an RMS current.
+inline const char *limits(const Observation &o) {
+  if(!(o.pack1_soc>30 && o.pack2_soc>30)) return "P3_PACK_RESERVE";
+  if(!(o.pack1_voltage>=40 && o.pack2_voltage>=40)) return "P3_PACK_VOLTAGE";
+  if(!std::isfinite(o.discharge_w)) return "P3_POWER_INVALID";
+  return nullptr;
+}
+inline double sink(const Observation &o) {
+  // At observed zero, use the smallest real import on any phase as
+  // a ceiling for the entire DC request, without assuming phase balance,
+  // credit for conversion losses, or credit for power already exported.
+  // Never spend the measured residual twice. A source change can still
+  // change net flow during a trial, so this is not an export guarantee.
+  const double budget=o.minimum_import_w-std::abs(o.discharge_w);
+  // A setpoint below the existing +/-1 A per-pack zero band would not
+  // produce distinguishable evidence. Quantise before checking this.
+  return std::floor(budget/15)*15>o.pack1_voltage+o.pack2_voltage?budget:0;
+}
+inline bool measured_effect(const Observation &o,unsigned applied) {
+  return applied && applied<=500 && o.discharge_w>o.pack1_voltage+o.pack2_voltage &&
+    o.discharge_w<=500 && std::abs(o.discharge_w-applied)<=o.pack1_voltage+o.pack2_voltage &&
+    o.pack1_current<=1 && o.pack2_current<=1 && o.minimum_import_w>0;
+}
 class Receiver {
  public:
   bool offer(const Frame &f,int64_t wall,uint64_t mono) {
@@ -84,6 +108,9 @@ class Receiver {
     o.valid_until_ms=std::min(w.valid_until_ms,mono+uint64_t(std::floor(remaining*1000)));
     const auto sample_age=uint64_t(std::ceil(std::max({ages[1],ages[3],w.age_s[0],w.age_s[12]})*1000))+1000;
     o.sample_at_ms=mono>sample_age?mono-sample_age:0;
+    const auto phase_age=uint64_t(std::ceil(std::max({ages[4],ages[5],ages[6],
+      w.age_s[24],w.age_s[25],w.age_s[26]})*1000))+1000;
+    o.phase_at_ms=mono>phase_age?mono-phase_age:0;
     return o;
   }
  private:
