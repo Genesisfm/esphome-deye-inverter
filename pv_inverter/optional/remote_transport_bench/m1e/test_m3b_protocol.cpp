@@ -89,6 +89,29 @@ int main() {
     assert(current && current->magnitude*15==345);
     assert(!encode(0,500,120,50,80,60) && !encode(-500,500,120,50,80,60));
   }
+  // P3 discharge-first: no charge Plan conversion, no hardware execution.
+  {
+    auto discharge=[](double goal,double sink,double dcl,double cap,double v,double soc,double reserve) {
+      return encode_discharge_candidate(goal,sink,dcl,cap,v,soc,reserve);
+    };
+    const auto full=discharge(500,500,255,120,50,67,30);
+    assert(full && full->candidate_word()==33 && full->requested_dc_w()==495);
+    assert(discharge(900,2000,255,120,50,67,30)->requested_dc_w()==495);
+    assert(discharge(500,400,255,120,50,67,30)->requested_dc_w()==390);
+    assert(discharge(500,500,7,120,50,67,30)->requested_dc_w()==345);
+    assert(discharge(500,500,255,7,50,67,30)->requested_dc_w()==345);
+    assert(!discharge(500,0,255,120,50,67,30));
+    assert(!discharge(500,500,0,120,50,67,30));
+    assert(!discharge(500,500,255,0,50,67,30));
+    assert(!discharge(500,500,255,120,0,67,30));
+    assert(!discharge(500,500,255,120,50,30,30));
+    assert(!discharge(500,500,255,120,50,29,30));
+    assert(!discharge(500,500,255,120,50,NAN,30));
+    assert(!discharge(NAN,500,255,120,50,67,30));
+    assert(!discharge(-500,500,255,120,50,67,30));
+    assert(!discharge(500,14.99,255,120,50,67,30));
+    std::puts("P3 DISCHARGE CANDIDATE PASS: fixed cap, sink, current ceilings and reserve; no physical admission");
+  }
   auto p=encode(1000,902,18,50,89.99,10);
   assert(p && p->magnitude==60 && p->soc==899 && p->charge_word()==65476);
   auto q=encode(939,900,15,50,90,10); assert(q && q->magnitude==50);

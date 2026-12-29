@@ -27,6 +27,33 @@ inline std::optional<Plan> encode(double dc_goal_w,double dc_grid_budget_w,doubl
   Plan p{watchdog,uint16_t(std::floor(soc_pct*10)),uint16_t(std::floor(watts/15))};
   return p.valid()?std::optional<Plan>(p):std::nullopt;
 }
+// P3 discharge candidate arithmetic only. Deliberately a distinct type:
+ // the charge-only Envelope/Driver cannot accept this as a charge Plan.
+ // The 15 W/LSB magnitude and positive-discharge convention are hypotheses
+ // from the documented candidate map, not an installed physical profile.
+struct DischargeCandidate {
+  uint16_t magnitude{};
+  uint16_t candidate_word() const { return magnitude; }
+  unsigned requested_dc_w() const { return unsigned(magnitude)*15; }
+};
+// All energy and current inputs must already be qualified locally.
+// sink_budget_dc_w is a conservative DC-equivalent permitted sink,
+// incorporating per-phase and export constraints, not a raw AC P1 value.
+// The lower voltage bound must cover the whole authorized window.
+inline std::optional<DischargeCandidate> encode_discharge_candidate(
+    double dc_goal_w,double sink_budget_dc_w,double dcl_a,double native_discharge_cap_a,
+    double voltage_floor_v,double current_soc_pct,double reserve_soc_pct) {
+  for (auto v:{dc_goal_w,sink_budget_dc_w,dcl_a,native_discharge_cap_a,voltage_floor_v,
+                current_soc_pct,reserve_soc_pct})
+    if (!std::isfinite(v) || v<=0) return {};
+  if (current_soc_pct>100 || reserve_soc_pct>=current_soc_pct ||
+      !std::isfinite(std::min(dcl_a,native_discharge_cap_a)*voltage_floor_v)) return {};
+  const double watts=std::min({500.0,dc_goal_w,sink_budget_dc_w,
+                              std::min(dcl_a,native_discharge_cap_a)*voltage_floor_v});
+  const auto magnitude=uint16_t(std::floor(watts/15));
+  if (!magnitude) return {};
+  return DischargeCandidate{magnitude};
+}
 // Operator admission window is only for initiating the one-shot entry.
 inline bool physical_arm_open(uint64_t now,uint64_t arm_at) {
   return now>=arm_at && now-arm_at<30000;

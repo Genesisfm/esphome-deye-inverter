@@ -330,3 +330,19 @@ software limit. See Genesisfm/ems#388, comments 8105081632, 8196910376,
 this host-only test. Real power admission and full-loss qualification
 remain separate work using the existing ownership and physical stop
 mechanisms; do not activate the dummy profile on the real device.
+
+
+### Owner decision: discharge is the first nonzero field trial
+
+29 December 2026: Robert requests discharge first, with the existing
+charge limit retained as protection against an unintended reversal.
+A separate discharge candidate type implements the provisional sign/scale
+and the 500 W ceiling in the protocol arithmetic. It uses DCL, native
+discharge cap, qualified DC-equivalent sink budget, voltage bound and
+SOC above the reserve. It is intentionally not accepted by the existing
+charge-only Driver and cannot be passed through its charge envelope.
+The first field test must measure the actual direction and DC magnitude
+without defeating the existing anti-export or reserve protections. Charge
+limits are not a discharge-power ceiling. The charge PTY regression
+remains useful for unintended-direction and existing candidate behavior.
+No physical discharge trial is enabled by this PR.
