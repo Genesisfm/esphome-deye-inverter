@@ -124,7 +124,8 @@ script:
             - wait_until:
                 condition:
                   lambda: return id(ems_remote_receiver).p2_preflight_done();
-                timeout: 10s
+                # The receiver enforces its own original 10 s P2 or 20 s P3 read-only bound.
+                timeout: 20s
             - lambda: id(ems_remote_receiver).p2_finish_preflight();
 
 button:

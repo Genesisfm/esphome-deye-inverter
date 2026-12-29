@@ -16,16 +16,17 @@ struct NativePreflight {
   uint64_t started{},request_floor{};
   uint8_t mask{};
   std::array<uint16_t,3> values{};
-  bool begin(uint64_t now,uint64_t counter) {
-    if(begun) return false;
-    begun=active=true;started=now;request_floor=counter;return true;
+  uint64_t budget_ms{timeout_ms};
+  bool begin(uint64_t now,uint64_t counter,uint64_t budget=timeout_ms) {
+    if(begun || (budget!=timeout_ms && budget!=20000)) return false;
+    begun=active=true;started=now;request_floor=counter;budget_ms=budget;return true;
   }
   void receive(size_t i,uint16_t raw) {
     if(!active || i>=values.size()) return;
     values[i]=raw;mask|=uint8_t(1u<<i);
   }
   bool ready(uint64_t now,const std::array<uint64_t,24> &words) const {
-    if(!active || now<started || now-started>=timeout_ms || mask!=7) return false;
+    if(!active || now<started || now-started>=budget_ms || mask!=7) return false;
     constexpr size_t offsets[]={0,9,18};
     for(size_t i=0;i<3;++i) {
       const size_t j=offsets[i];const uint64_t stamp=words[j+1];
