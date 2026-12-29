@@ -58,6 +58,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${modbus_controller_id}
     name: "Output L1 Current"
+    id: output_l1_current
     register_type: holding
     address: 630
     unit_of_measurement: "A"
@@ -71,6 +72,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${modbus_controller_id}
     name: "Output L2 Current"
+    id: output_l2_current
     register_type: holding
     address: 631
     unit_of_measurement: "A"
@@ -84,6 +86,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${modbus_controller_id}
     name: "Output L3 Current"
+    id: output_l3_current
     register_type: holding
     address: 632
     unit_of_measurement: "A"
@@ -149,6 +152,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${modbus_controller_id}
     name: "Output L1 Voltage"
+    id: output_l1_voltage
     register_type: holding
     address: 627
     unit_of_measurement: "V"
@@ -162,6 +166,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${modbus_controller_id}
     name: "Output L2 Voltage"
+    id: output_l2_voltage
     register_type: holding
     address: 628
     unit_of_measurement: "V"
@@ -175,6 +180,7 @@ sensor:
   - platform: modbus_controller
     modbus_controller_id: ${modbus_controller_id}
     name: "Output L3 Voltage"
+    id: output_l3_voltage
     register_type: holding
     address: 629
     unit_of_measurement: "V"

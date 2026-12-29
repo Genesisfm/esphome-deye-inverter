@@ -23,11 +23,79 @@ struct Frame {
   int64_t captured{};
   std::array<ems_p2::Sample,roles.size()> rows{};
 };
+// Pre-entry only. Removing battery support can transfer load to the grid.
+// Use magnitudes, never cancellation, credit for PV/export or DC/3.
+// P1 L1/L2/L3 correspond to Deye L1/L3/L2 in this installation.
+struct Transfer {
+  std::array<double,3> output{},projected{};
+  uint64_t until{};
+  const char *reason{};
+};
+inline Transfer transfer(const ems_p2::NativeInputs &n,const ems_p2::Frame &f,uint64_t t) {
+  Transfer x{};
+  const auto [first,last]=std::minmax_element(n.output_stamp.begin(),n.output_stamp.end());
+  if(!*first || *last-1>t || t-(*first-1)>=12000 || *last-*first>2000) {
+    x.reason="P3_OUTPUT_NOT_CURRENT";return x;
+  }
+  constexpr size_t map[]={0,2,1};
+  constexpr const char *blocked[]={"P3_TRANSFER_L1","P3_TRANSFER_L2","P3_TRANSFER_L3"};
+  double total=0;
+  for(size_t p=0;p<3;++p) {
+    const auto j=map[p];
+    const auto a=n.output_a[j],v=n.output_v[j],w=n.output_w[j],grid=f.rows[24+p].value;
+    if(!std::isfinite(a) || !std::isfinite(v) || !std::isfinite(w) || v<=0 ||
+       !std::isfinite(grid) || grid<0) {
+      x.reason="P3_OUTPUT_INVALID";return x;
+    }
+    // V and real power can only raise the estimate, never replace RMS.
+    x.output[p]=std::abs(a);
+    total+=x.output[p];
+    x.projected[p]=grid+std::max(x.output[p],std::abs(w)/v);
+    if(x.projected[p]>22 && !x.reason) x.reason=blocked[p];
+  }
+  if(total==0 && (f.rows[0].value < -1 || f.rows[12].value < -1)) {
+    x.reason="P3_OUTPUT_INVALID";return x;
+  }
+  x.until=*first-1+12000;
+  return x;
+}
+inline const char *current_limit(const ems_p2::NativeInputs &n,const ems_p2::Frame &f) {
+  const auto a=f.rows[0].value,b=f.rows[12].value;
+  if(!std::isfinite(a) || a>0.5) return "P3_PACK1_CHARGING";
+  if(!std::isfinite(b) || b>0.5) return "P3_PACK2_CHARGING";
+  const double dc=std::max(0.,-a)+std::max(0.,-b);
+  if(!(dc<=n.dcl && dc<=n.cap109 && dc<=120)) return "P3_DISCHARGE_CURRENT_LIMIT";
+  return nullptr;
+}
+inline const char *start_limits(const ems_p2::NativeInputs &n,const ems_p2::Frame &f,uint64_t t) {
+  if(const auto *why=current_limit(n,f)) return why;
+  return transfer(n,f,t).reason;
+}
+// Same checks at status, preflight, ARM, issue, submit and pre-wire.
+// A future packet may veto but cannot create or extend an admission.
+inline const char *baseline(const ems_p2::NativeInputs &n,const ems_p2::Receiver &p2,
+                            ems_p2::SourceWindow &w,uint64_t t,bool stable) {
+  if(const auto *why=start_limits(n,w.frame,t)) return why;
+  if(const auto *next=p2.pending_veto()) {
+    if(const auto *why=start_limits(n,*next,t)) return why;
+    for(size_t k:{size_t(0),size_t(12)})
+      if(std::abs(next->rows[k].value-w.frame.rows[k].value)>2) return "P3_BASELINE_CHANGED";
+  }
+  if(stable && !p2.stable_discharge(w)) return "P3_NEEDS_TWO_STABLE_REPORTS";
+  w.valid_until_ms=std::min(w.valid_until_ms,transfer(n,w.frame,t).until);
+  return nullptr;
+}
+// A restart leaves TOU running. No zero-transfer requirement here.
+inline bool restart_load_ok(const ems_p2::Frame &f,const ems_p2::Frame *pending,
+                            const ems_p2::NativeInputs &n) {
+  return !current_limit(n,f) && (!pending || !current_limit(n,*pending));
+}
 struct Observation {
   double pack1_soc{},pack2_soc{},pack1_voltage{},pack2_voltage{};
   double pack1_current{},pack2_current{},discharge_w{},minimum_import_w{};
   std::array<double,3> phase_import_w{};
   uint64_t valid_until_ms{},sample_at_ms{},phase_at_ms{};
+  std::array<int64_t,3> phase_report{};
 };
 // Both 16S packs must remain within the qualified cell range (>2.5 V).
 // Do not infer net direction or watts from an RMS current.
@@ -117,7 +185,10 @@ class Receiver {
     o.pack1_current=p[0].value;o.pack2_current=p[12].value;
     // Confirmed JK sign: negative current means battery discharge.
     o.discharge_w=-(o.pack1_voltage*o.pack1_current+o.pack2_voltage*o.pack2_current);
-    for(size_t i=0;i<3;++i)o.phase_import_w[i]=f.rows[4+i].value;
+    for(size_t i=0;i<3;++i) {
+      o.phase_import_w[i]=f.rows[4+i].value;
+      o.phase_report[i]=f.rows[4+i].reported;
+    }
     o.minimum_import_w=*std::min_element(o.phase_import_w.begin(),o.phase_import_w.end());
     o.valid_until_ms=std::min(w.valid_until_ms,mono+uint64_t(std::floor(remaining*1000)));
     const auto sample_age=uint64_t(std::ceil(std::max({ages[1],ages[3],w.age_s[0],w.age_s[12]})*1000))+1000;

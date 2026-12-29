@@ -99,6 +99,42 @@ int main() {
   n.relay=5;n.ccl=240;n.dcl=255;n.cap108=75;n.cap109=n.cap128=120;
   n.heartbeat_age=n.ccl_age=n.dcl_age=n.age108=n.age109=n.age128=n.age552=100;
   n.bus[0]=100;n.bus[8]=99;
+  n.output_stamp.fill(19001);
+  n.output_a={4,-6,5};n.output_v={230,231,229};n.output_w={900,1300,1100};
+  {
+    // Measured JK and P1 baseline 29 Dec 23:15, synthetic AC output.
+    auto data=w.frame;
+    data.rows[0].value=-26.185;data.rows[12].value=-29.058;
+    data.rows[24].value=2;data.rows[25].value=3;data.rows[26].value=1;
+    assert(!ems_p2::baseline_values(data) && !start_limits(n,data,20000));
+    auto x=transfer(n,data,20000);
+    assert(!x.reason && x.until==31000 && x.projected[0]==6 && x.projected[1]==8 && x.projected[2]==7);
+    auto veto=data;
+    veto.rows[0].value=.51;
+    assert(restart_load_ok(data,nullptr,n) && !restart_load_ok(data,&veto,n));
+    assert(start_limits(n,veto,20000));
+    auto low=n;low.dcl=55;
+    assert(start_limits(low,data,20000) && !restart_load_ok(data,nullptr,low));
+    low=n;low.cap109=55;assert(start_limits(low,data,20000));
+    assert(transfer(n,data,31000).reason);
+    auto stale=n;stale.output_stamp[1]=0;assert(transfer(stale,data,20000).reason);
+    stale=n;stale.output_a[1]=std::nan("");assert(transfer(stale,data,20000).reason);
+    stale=n;stale.output_v[0]=0;assert(transfer(stale,data,20000).reason);
+    stale=n;stale.output_a.fill(0);assert(transfer(stale,data,20000).reason);
+    stale=n;stale.output_stamp[7]=16000;assert(transfer(stale,data,20000).reason);
+    data.rows[25].value=17;
+    assert(!start_limits(n,data,20000)); // 17 + 5 = 22 A in P1 order
+    auto larger=n;larger.output_w[2]=-1400;
+    assert(start_limits(larger,data,20000));
+    data.rows[25].value=17.1;
+    assert(std::string(start_limits(n,data,20000))=="P3_TRANSFER_L2");
+    data.rows[25].value=23;
+    assert(!ems_p2::pack_values_ok(data,true));
+    data.rows[25].value=3;data.rows[3].value=1;
+    assert(!ems_p2::pack_values_ok(data,true));
+    data.rows[3].value=0;data.rows[1].value=53;
+    assert(!ems_p2::pack_values_ok(data,true));
+  }
   n.remote[0]=0;n.remote[9]=2;n.remote[18]=800;
   n.remote[1]=n.remote[10]=n.remote[19]=19001;
   n.remote[2]=89;n.remote[11]=90;n.remote[20]=91;
@@ -122,14 +158,46 @@ int main() {
     assert(power.offer(x,n.wall,t));
   };
   auto sample=[&](){return physical_discharge_evidence(q,i,n,jk,power,why);};
-  packet(10000,'1',-7,0);packet(20000,'2',-7,0);
+  packet(10000,'1',-26,0);
+  auto single=jk.qualified_window(n.wall,i.now,n.heartbeat,true,false);
+  assert(single && !jk.stable_discharge(*single));
+  packet(20000,'2',-26,0);
+  auto qualified=jk.qualified_window(n.wall,i.now,n.heartbeat,true,false);
+  assert(qualified && jk.stable_discharge(*qualified) && !jk.stable_baseline(*qualified));
+  assert(!jk.qualified_window(n.wall,i.now,n.heartbeat,true,true));
+  n.output_a[2]=20;assert(!sample().entry.current);
+  n.output_a[2]=5;
+  n.relay=0;assert(!sample().entry.current);n.relay=5;
   auto entry=sample();
   assert(entry.entry.admission(q,i.now,i.completion));
   assert(!entry.entry.candidate(q,i.now,i.completion)); // no pre-zero positive grant
+  i.phase=Phase::Entry;
+  n.output_a[0]=20;assert(!sample().entry.current);n.output_a[0]=4;
   i.phase=Phase::ZeroObservation;i.activated_at=26000;i.last_raw=28000;
   n.remote[0]=1;n.remote[1]=26001;n.remote[2]=102;n.bus[0]=103;
   packet(30000,'3',-.25,550);
   auto zero=sample();assert(zero.zero_verified && zero.stop_authorized);
+  {
+    // 13/0/0 W, 64 W residual: no blind minimum step, no new
+    // allowance on an unchanged report or a single refreshed phase.
+    auto field=*o;
+    field.minimum_import_w=0;field.phase_import_w={13,0,0};
+    field.discharge_w=.489*52.392+.741*52.395;
+    auto first=zero;first.entry.sink_dc_w=sink(field);
+    assert(!first.entry.candidate(q,i.now,i.completion));
+    SinkWait wait;
+    assert(wait.waiting(30000,first));
+    assert(wait.waiting(31000,zero));
+    auto later=zero;later.phase_report[0]++;
+    assert(wait.waiting(31500,later));
+    later.phase_report[1]++;later.phase_report[2]++;
+    assert(!wait.waiting(35000,later));
+    assert(!wait.expired(41999,26000,140000,3000));
+    assert(wait.expired(42000,26000,140000,3000));
+    assert(wait.expired(39000,15000,140000,3000));
+    assert(wait.expired(36000,26000,42000,3000));
+    assert(wait.since==30000);
+  }
   auto word=zero.entry.candidate(q,i.now,i.completion);
   assert(word && word->magnitude==33);
   i.phase=Phase::EffectObservation;i.output_at=31000;i.last_raw=32000;i.applied=495;

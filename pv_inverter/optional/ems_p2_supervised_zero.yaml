@@ -1,5 +1,48 @@
 # Supervised zero and separately armed, one-shot P3 discharge. Requires exact M1c overlay, remote API,
 # timing monitor, watchdog, readbacks and observation package. No boot arming.
+# Timestamp existing 627..635 sensors locally. Never enqueue another poll.
+globals:
+  - id: ems_p3_ac_stamp
+    type: 'std::array<uint64_t, 9>'
+    restore_value: false
+sensor:
+  - id: !extend output_l1_current
+    on_value:
+      then:
+        - lambda: id(ems_p3_ac_stamp)[0] = millis_64() + 1;
+  - id: !extend output_l2_current
+    on_value:
+      then:
+        - lambda: id(ems_p3_ac_stamp)[1] = millis_64() + 1;
+  - id: !extend output_l3_current
+    on_value:
+      then:
+        - lambda: id(ems_p3_ac_stamp)[2] = millis_64() + 1;
+  - id: !extend output_l1_voltage
+    on_value:
+      then:
+        - lambda: id(ems_p3_ac_stamp)[3] = millis_64() + 1;
+  - id: !extend output_l2_voltage
+    on_value:
+      then:
+        - lambda: id(ems_p3_ac_stamp)[4] = millis_64() + 1;
+  - id: !extend output_l3_voltage
+    on_value:
+      then:
+        - lambda: id(ems_p3_ac_stamp)[5] = millis_64() + 1;
+  - id: !extend output_l1_power
+    on_value:
+      then:
+        - lambda: id(ems_p3_ac_stamp)[6] = millis_64() + 1;
+  - id: !extend output_l2_power
+    on_value:
+      then:
+        - lambda: id(ems_p3_ac_stamp)[7] = millis_64() + 1;
+  - id: !extend output_l3_power
+    on_value:
+      then:
+        - lambda: id(ems_p3_ac_stamp)[8] = millis_64() + 1;
+
 remote_m1e:
   id: ems_remote_receiver
   compile_candidate: true
@@ -25,11 +68,15 @@ remote_m1e:
     n.cap108=id(ems_readback_reg108).state;
     n.cap109=id(ems_readback_reg109).state;
     n.cap128=id(ems_readback_reg128).state;
+    n.output_stamp=id(ems_p3_ac_stamp);
+    n.output_a={id(output_l1_current).state,id(output_l2_current).state,id(output_l3_current).state};
+    n.output_v={id(output_l1_voltage).state,id(output_l2_voltage).state,id(output_l3_voltage).state};
+    n.output_w={id(output_l1_power).state,id(output_l2_power).state,id(output_l3_power).state};
     n.remote=id(ems_modbus_remote_words);
     n.bus=id(ems_modbus_timing_stats);
     return n;
 
-# No generic restart button. One targeted read in a completed P2 session.
+# No generic restart button. One targeted read in a completed P2 or confirmed P3 session.
 api:
   actions:
     - action: ems_remote_p2_restart

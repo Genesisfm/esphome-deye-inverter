@@ -229,6 +229,8 @@ async def scenario(fd,zero=False,expiry=None,handover=None,power500=None,dischar
             pair(1109,0)
             pair(1100,1)
             read(1101,10)
+            if discharge=="delayed":
+                quiet(fd,.35)  # first zero still lacks fresh P1, no write
             if discharge=="stop":
                 assert (await call("stop_discharge",payload))["accepted"]
             else:

@@ -244,19 +244,6 @@ int main() {
     for(size_t j:{size_t(7),size_t(9),size_t(10),size_t(11)}) a.rows[base+j].value=1;
   }
   assert(pack_values_ok(a,true) && baseline_values(a));
-  assert(!baseline_block_reason(a));
-  for (auto index : {size_t(0),size_t(12),size_t(24),size_t(25),size_t(26)}) {
-    auto blocked=a;
-    blocked.rows[index].value=index<24?-15.01:10.01;
-    assert(pack_values_ok(blocked,true));
-    assert(!baseline_values(blocked) && baseline_block_reason(blocked));
-  }
-  auto field=a;field.rows[0].value=-26.185;field.rows[12].value=-29.058;
-  field.rows[24].value=2;field.rows[25].value=3;field.rows[26].value=1;
-  assert(pack_values_ok(field,true) && !baseline_values(field));
-  assert(std::string(baseline_block_reason(field))=="P3_BASELINE_PACK1_CURRENT");
-  auto charge=a;charge.rows[12].value=.61;
-  assert(std::string(baseline_block_reason(charge))=="P3_BASELINE_PACK2_CURRENT");
   for(bool admission:{true,false}) for(bool baseline:{true,false}) {
     Receiver entry;
     auto qualified=[&](int64_t wall,uint64_t mono,const std::string &token) {

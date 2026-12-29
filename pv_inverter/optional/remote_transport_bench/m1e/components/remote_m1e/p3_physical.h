@@ -15,6 +15,29 @@ struct DischargeRuntimeEvidence {
   double measured_discharge_w{};
   uint64_t request_counter{};
   bool wait_for_sample{},pair_in_transit{};
+  std::array<int64_t,3> phase_report{};
+};
+
+// The first post-entry JK zero can precede the P1 meter update.
+// No polling, grant, retry or new lease. Reserve the write/read pair
+// within the existing 30 s mode observation and the entry window.
+struct SinkWait {
+  Time since{};
+  std::array<int64_t,3> reports{};
+  bool expired(Time t,Time activated,Time deadline,Time completion) const {
+    return since && (t<since || t-since>=12000 || !activated || t<activated ||
+      t-activated>=30000 || t>=deadline || !completion ||
+      completion>=(30000-(t-activated))/2 || completion>=(deadline-t)/2);
+  }
+  bool waiting(Time t,const DischargeRuntimeEvidence &v) {
+    if(!since && v.entry.defer_sink_until_zero && v.entry.sink_dc_w==0) {
+      since=t;reports=v.phase_report;
+    }
+    if(!since) return false;
+    for(size_t p=0;p<3;++p)
+      if(v.phase_report[p]<=reports[p]) return true;
+    return v.entry.sink_dc_w==0;
+  }
 };
 
 struct TrialInput {
@@ -61,9 +84,10 @@ inline DischargeRuntimeEvidence physical_discharge_evidence(
     if(phase==P::Locked && (!fresh_word(n,0,t) || c.mode!=Mode::Native ||
        !fresh_word(n,3,t) || n.remote[9]!=2 ||
        !fresh_word(n,6,t) || n.remote[18]!=i.soc)) return v;
-    const auto w=p2.qualified_window(n.wall,t,n.heartbeat,!native_stage,baseline);
-    if(!w || (phase==P::Locked && !p2.stable_baseline(*w))) {
-      outcome="P3_JK_P1_OR_BASELINE_NOT_QUALIFIED";return v;
+    auto w=p2.qualified_window(n.wall,t,n.heartbeat,!native_stage,false);
+    if(!w) {outcome="P3_JK_P1_OR_BASELINE_NOT_QUALIFIED";return v;}
+    if(baseline) {
+      if(const auto *why=ems_p3::baseline(n,p2,*w,t,phase==P::Locked)) {outcome=why;return v;}
     }
     const auto o=extra.observe(*w,n.wall,t);
     if(!o) {
@@ -101,6 +125,7 @@ inline DischargeRuntimeEvidence physical_discharge_evidence(
       if(!remote) {e.approved=false;v.wait_for_sample=false;return v;}
       const bool at_zero=near_zero(*w) && post && !p2.pending();
       v.zero_verified=at_zero;
+      v.phase_report=o->phase_report;
       e.sink_dc_w=at_zero?ems_p3::sink(*o):0.;
       if(phase==P::Charge && !at_zero) {
         v.wait_for_sample=p2.pending() && near_zero(*w);
