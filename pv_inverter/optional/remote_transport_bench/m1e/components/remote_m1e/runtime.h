@@ -114,22 +114,30 @@ class Runtime final : public esphome::Component {
     // A duplicate button press must not mutate strategy, ARMED or CANCELLED.
     if (p2_armed_ || p2_cancelled_ || p2_preflight_.begun) return false;
     if (!candidate_ || !candidate_->available() || !p2_inputs_ ||
-        candidate_->phase()!=P::Locked || !p2_transport_ready()) {
+        candidate_->phase()!=P::Locked || !p2_transport_ready() ||
+        (discharge && !candidate_->discharge_available())) {
       p2_arm_reason_="PROVIDER_OR_TRANSPORT_NOT_READY";return false;
     }
     // Read-only preflight requires clean transport and explicit HMI action.
     // Source/limits are validated atomically before ARM, not at the instant
     // these three non-actuating reads are queued.
     const auto t=esphome::millis_64();const auto n=p2_inputs_();
-    if(const auto *block=p2_prearm_gate(n,t)) {
-      p2_preflight_block_=block;p2_arm_reason_=block;return false;
+    const auto *baseline_block=p2_prearm_gate(n,t);
+    if(baseline_block && !(discharge &&
+        ems_p3::preflight_waitable(baseline_block,p3_source_.present()))) {
+      p2_preflight_block_=baseline_block;p2_arm_reason_=baseline_block;return false;
     }
-    if(discharge) {
+    if(discharge && !baseline_block) {
       if(const auto *block=p3_gate(n,t)) {
-        p2_preflight_block_=block;p2_arm_reason_=block;return false;
+        // The three preflight operations are FC03 reads only. A matching
+        // source can arrive during this batch; p2_preflight_done still
+        // requires the full current P3 gate before issuing any ARM.
+        if(!ems_p3::preflight_waitable(block,p3_source_.present())) {
+          p2_preflight_block_=block;p2_arm_reason_=block;return false;
+        }
       }
     }
-    if(!p2_preflight_.begin(t,n.bus[0])) return false;
+    if(!p2_preflight_.begin(t,n.bus[0],discharge?20000:ems_p2::NativePreflight::timeout_ms)) return false;
     p3_mode_=discharge;
     p2_explicit_=explicit_exit; // immutable until a failed read-only batch is reset
     p2_preflight_block_="NONE";p2_arm_reason_="PREFLIGHT_READING";return true;
@@ -142,7 +150,7 @@ class Runtime final : public esphome::Component {
     using P=ems_m3b::Phase;
     if(!p2_preflight_.active) return true;
     const auto t=esphome::millis_64();
-    if(t<p2_preflight_.started || t-p2_preflight_.started>=ems_p2::NativePreflight::timeout_ms) {
+    if(t<p2_preflight_.started || t-p2_preflight_.started>=p2_preflight_.budget_ms) {
       p2_preflight_fail(p2_preflight_.mask==7?"PREFLIGHT_SOURCE_OR_LIMIT_TIMEOUT":
                                               "PREFLIGHT_TIMEOUT_OR_UNCORRELATED");
       return true;
@@ -155,8 +163,8 @@ class Runtime final : public esphome::Component {
     if(!p2_preflight_.ready(t,n.remote)) {
       p2_preflight_block_="PREFLIGHT_CORRELATION_WAIT";return false;
     }
-    // The same three correlated reads stay valid for the original 10 s
-    // preflight. Arm once, in this very event-loop evaluation, only with
+    // The same three correlated reads stay valid for the fixed preflight
+    // bound (10 s P2, 20 s P3 for two nominal JK reports). Arm once, in this very event-loop evaluation, only with
     // the current coherent source and complete local safety context.
     if(!fresh_word(n,0,t) || n.remote[0]!=0) {p2_preflight_fail("READ_1100_NATIVE_FIRST");return true;}
     if(!fresh_word(n,3,t) || n.remote[9]!=2) {p2_preflight_fail("READ_1105_POWER_MODE_FIRST");return true;}
@@ -484,6 +492,7 @@ class Runtime final : public esphome::Component {
     const auto now=esphome::millis_64();
     const char *why=p2_readiness_reason(now);
     if(!why && p2_inputs_) why=p3_gate(p2_inputs_(),now);
+    root["p3_preflight_wait_supported"]=true;
     root["p3_ready"]=!why;
     root["p3_reason"]=p3_mode_ && p2_issued_?p3_outcome_:(why?why:"READY");
     auto measurement=root["p3_measurements"].to<JsonObject>();

@@ -3,6 +3,7 @@
 // SOC and phase import belong to the same observation cycle.
 #pragma once
 #include "p2_observation.h"
+#include <string_view>
 namespace ems_p3 {
 inline constexpr std::array<ems_p2::Role,7> roles{{
   {"pack1_soc","%",0,100,0},{"pack1_voltage","V",16,70,0},
@@ -10,6 +11,13 @@ inline constexpr std::array<ems_p2::Role,7> roles{{
   {"p1_l1_import","W",0,25000,0},{"p1_l2_import","W",0,25000,0},
   {"p1_l3_import","W",0,25000,0},
 }};
+// Allow one read-only preflight while a previously received P3 sample is
+// waiting for its matching P2 frame or has insufficient wire time left.
+// Never use this predicate to grant ARM, writes, or effect evidence.
+inline bool preflight_waitable(std::string_view reason,bool received) {
+  return received && (reason=="P3_WAIT_FOR_MATCHING_JK_P1" ||
+                      reason=="P3_NEXT_SAMPLE_REQUIRED" || reason=="P2_SOURCE_NOT_CURRENT");
+}
 struct Frame {
   std::string token;
   int64_t captured{};

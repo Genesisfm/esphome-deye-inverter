@@ -3,6 +3,30 @@
 #include <cmath>
 using namespace ems_p3;
 int main() {
+  assert(preflight_waitable("P3_NEXT_SAMPLE_REQUIRED",true));
+  assert(preflight_waitable("P3_WAIT_FOR_MATCHING_JK_P1",true));
+  assert(!preflight_waitable("P3_NEXT_SAMPLE_REQUIRED",false));
+  assert(!preflight_waitable("P3_PACK_RESERVE",true));
+  assert(!preflight_waitable("P3_PACK_VOLTAGE",true));
+  assert(!preflight_waitable("CAP108_NOT_POSITIVE",true));
+  assert(preflight_waitable("P2_SOURCE_NOT_CURRENT",true));
+  {
+    ems_p2::NativePreflight pre;
+    assert(pre.begin(1000,10,20000));
+    std::array<uint64_t,24> words{};
+    for(size_t j=0;j<3;++j) {
+      pre.receive(j,uint16_t(j+1));
+      words[j*9]=j+1;words[j*9+1]=2001;words[j*9+2]=11+j;
+    }
+    assert(!pre.consume(11000,words,false)); // no ARM with an unqualified sample
+    assert(pre.ready(11000,words)); // first reporting cycle may be insufficient
+    assert(pre.consume(15000,words,true)); // one qualified finish, no second reads
+    assert(!pre.consume(15001,words,true));
+    ems_p2::NativePreflight expired;
+    assert(expired.begin(1000,10,20000));
+    for(size_t j=0;j<3;++j) expired.receive(j,uint16_t(j+1));
+    assert(!expired.consume(21000,words,true)); // fixed expiry
+  }
   ems_p2::SourceWindow w{};
   w.frame.token=std::string(32,'a');w.frame.captured=100;
   w.current=true;w.valid_until_ms=22000;
@@ -29,6 +53,24 @@ int main() {
   z=*o;z.discharge_w=501;assert(!measured_effect(z,495));
   z=*o;z.minimum_import_w=0;assert(!measured_effect(z,495));
   assert(o->phase_at_ms==8000);
+  // Field report: matching timestamps, oldest JK measurement seven
+  // seconds old before the HA packet reaches the ESP. Never artificially
+  // refresh those timestamps to satisfy the three-second wire budget.
+  {
+    auto field=w;auto extra=f;
+    field.frame.rows[0].reported=93;field.frame.rows[12].reported=94;
+    field.age_s[0]=7;field.age_s[12]=6;
+    extra.rows[0].reported=extra.rows[1].reported=93;
+    extra.rows[2].reported=extra.rows[3].reported=94;
+    Receiver field_receiver;
+    assert(field_receiver.offer(extra,102,12000));
+    field.age_s[0]=9;field.age_s[12]=8;
+    for(size_t j=24;j<27;++j) field.age_s[j]=3;
+    auto observed=field_receiver.observe(field,102,12000);
+    assert(observed && observed->valid_until_ms==15000);
+    assert(observed->valid_until_ms<=12000+3000);
+    assert(preflight_waitable("P3_NEXT_SAMPLE_REQUIRED",true));
+  }
   assert(!receiver.offer(f,101,11000));
   assert(!receiver.observe(w,112,22000));
   auto next=f;next.captured=101;next.token=std::string(32,'b');
