@@ -15,7 +15,7 @@ struct DischargeRuntimeEvidence {
   double measured_discharge_w{};
   uint64_t request_counter{};
   bool wait_for_sample{},pair_in_transit{};
-  std::array<int64_t,3> phase_report{};
+  std::array<int64_t,5> phase_report{};
 };
 
 // The first post-entry JK zero can precede the P1 meter update.
@@ -23,7 +23,7 @@ struct DischargeRuntimeEvidence {
 // within the existing 30 s mode observation and the entry window.
 struct SinkWait {
   Time since{};
-  std::array<int64_t,3> reports{};
+  std::array<int64_t,5> reports{};
   bool expired(Time t,Time activated,Time deadline,Time completion) const {
     return since && (t<since || t-since>=12000 || !activated || t<activated ||
       t-activated>=30000 || t>=deadline || !completion ||
@@ -34,7 +34,7 @@ struct SinkWait {
       since=t;reports=v.phase_report;
     }
     if(!since) return false;
-    for(size_t p=0;p<3;++p)
+    for(size_t p=0;p<reports.size();++p)
       if(v.phase_report[p]<=reports[p]) return true;
     return v.entry.sink_dc_w==0;
   }
@@ -136,7 +136,7 @@ inline DischargeRuntimeEvidence physical_discharge_evidence(
     if(phase==P::EffectObservation) {
       const auto watts=i.applied;
       const bool bounded=remote && watts>0 && watts<=std::min(n.dcl,n.cap109)*40 &&
-        o->minimum_import_w>0 && o->pack1_current<=1 && o->pack2_current<=1 &&
+        o->net_import_w>0 && o->pack1_current<=1 && o->pack2_current<=1 &&
         o->discharge_w<=500 && o->discharge_w>=-(o->pack1_voltage+o->pack2_voltage);
       v.continuation_ok=bounded && !i.cancelled;
       v.effect_verified=bounded && post && !p2.pending() && ems_p3::measured_effect(*o,watts);

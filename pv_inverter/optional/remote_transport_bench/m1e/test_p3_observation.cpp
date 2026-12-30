@@ -37,21 +37,42 @@ int main() {
   for(size_t i=24;i<27;++i) w.frame.rows[i]={3,99,true};
   w.age_s.fill(1);
   Frame f{};f.token=w.frame.token;f.captured=100;
-  const double values[]={45,52.4,44,52.4,700,600,550};
+  const double values[]={45,52.4,44,52.4,700,600,550,1850,0};
   for(size_t i=0;i<roles.size();++i)f.rows[i]={values[i],99,true};
   Receiver receiver;
   assert(receiver.offer(f,100,10000));
   auto o=receiver.observe(w,100,10000);
-  assert(o && std::abs(o->discharge_w-471.6)<.01 && o->minimum_import_w==550);
+  assert(o && std::abs(o->discharge_w-471.6)<.01 && o->minimum_import_w==550 && o->net_import_w==1850);
   assert(o->sample_at_ms==8000 && o->valid_until_ms==21000);
   assert(!limits(*o) && measured_effect(*o,495));
   auto z=*o;z.discharge_w=32;
-  assert(!measured_effect(z,495) && sink(z)==518);
-  z.minimum_import_w=120;assert(sink(z)==0);
+  assert(!measured_effect(z,495) && sink(z)==1818);
+  z.net_import_w=120;assert(sink(z)==0);
   z.pack1_soc=30;assert(limits(z));
   z=*o;z.discharge_w=-495;assert(!measured_effect(z,495));
   z=*o;z.discharge_w=501;assert(!measured_effect(z,495));
-  z=*o;z.minimum_import_w=0;assert(!measured_effect(z,495));
+  z=*o;z.minimum_import_w=0;assert(measured_effect(z,495)); // phase direction is not the DC limit
+  z.net_import_w=0;assert(!measured_effect(z,495));
+  z.net_import_w=-50;assert(!measured_effect(z,495) && !sink(z));
+  // Exact field example: 425+157+37 W and 51.6 W residual.
+  auto field=f;field.rows[4].value=425;field.rows[5].value=157;
+  field.rows[6].value=37;field.rows[7].value=619;field.rows[8].value=0;
+  Receiver total;assert(total.offer(field,100,10000));
+  auto actual=total.observe(w,100,10000);assert(actual && actual->net_import_w==619);
+  actual->discharge_w=51.6;assert(sink(*actual)>500);
+  // One phase can be supplying all the house demand. Subtract export.
+  field.rows[4].value=650;field.rows[5].value=field.rows[6].value=0;
+  field.rows[7].value=650;field.rows[8].value=700;
+  Receiver exported;assert(exported.offer(field,100,10000));
+  auto net=exported.observe(w,100,10000);
+  assert(net && net->net_import_w==-50 && !sink(*net) && !measured_effect(*net,495));
+  field.rows[8].value=0;
+  Receiver unbalanced;assert(unbalanced.offer(field,100,10000));
+  auto only_one=unbalanced.observe(w,100,10000);
+  assert(only_one && only_one->net_import_w==650 && measured_effect(*only_one,495));
+  field.rows[8].reported=96;
+  Receiver incoherent;assert(incoherent.offer(field,100,10000));
+  assert(!incoherent.observe(w,100,10000));
   assert(o->phase_at_ms==8000);
   // Field report: matching timestamps, oldest JK measurement seven
   // seconds old before the HA packet reaches the ESP. Never artificially
@@ -145,7 +166,7 @@ int main() {
   DischargeRequest q{{{123,1,{123,1,42,{66,1,2,1,27}},140000},1},
                        500000,80000,20000,220000,320000};
   const char *why="NONE";
-  auto packet=[&](uint64_t t,char id,double current,double import_w) {
+  auto packet=[&](uint64_t t,char id,double current,double import_w,double export_w=0) {
     auto u=w.frame;auto x=f;
     i.now=t;n.wall=100+t/1000;
     n.heartbeat=x.token=u.token=std::string(32,id);
@@ -154,6 +175,7 @@ int main() {
     for(auto &row:x.rows) row.reported=n.wall;
     u.rows[0].value=u.rows[12].value=current;
     x.rows[4].value=x.rows[5].value=x.rows[6].value=import_w;
+    x.rows[7].value=3*import_w;x.rows[8].value=export_w;
     assert(jk.accept(u,n.wall,t));
     assert(power.offer(x,n.wall,t));
   };
@@ -194,7 +216,7 @@ int main() {
     // 13/0/0 W, 64 W residual: no blind minimum step, no new
     // allowance on an unchanged report or a single refreshed phase.
     auto field=*o;
-    field.minimum_import_w=0;field.phase_import_w={13,0,0};
+    field.minimum_import_w=0;field.phase_import_w={13,0,0};field.net_import_w=13;
     field.discharge_w=.489*52.392+.741*52.395;
     auto first=zero;first.entry.sink_dc_w=sink(field);
     assert(!first.entry.candidate(q,i.now,i.completion));
@@ -204,6 +226,8 @@ int main() {
     auto later=zero;later.phase_report[0]++;
     assert(wait.waiting(31500,later));
     later.phase_report[1]++;later.phase_report[2]++;
+    assert(wait.waiting(34000,later)); // total demand is still the old measurement
+    later.phase_report[3]++;later.phase_report[4]++;
     assert(!wait.waiting(35000,later));
     assert(!wait.expired(41999,26000,140000,3000));
     assert(wait.expired(42000,26000,140000,3000));
@@ -221,6 +245,8 @@ int main() {
   n.heartbeat_age=16000;
   assert(!sample().continuation_ok && sample().stop_authorized);
   n.heartbeat_age=0;n.bus[4]=1;assert(!sample().stop_authorized);n.bus[4]=0;
+  packet(36000,'8',-4.5,50,151);
+  assert(!sample().continuation_ok && !sample().effect_verified && sample().stop_authorized);
   packet(40000,'5',4.5,50);
   assert(!sample().effect_verified && !sample().continuation_ok);
   packet(45000,'6',-5,50);

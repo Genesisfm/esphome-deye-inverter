@@ -5,11 +5,12 @@
 #include "p2_observation.h"
 #include <string_view>
 namespace ems_p3 {
-inline constexpr std::array<ems_p2::Role,7> roles{{
+inline constexpr std::array<ems_p2::Role,9> roles{{
   {"pack1_soc","%",0,100,0},{"pack1_voltage","V",16,70,0},
   {"pack2_soc","%",0,100,0},{"pack2_voltage","V",16,70,0},
   {"p1_l1_import","W",0,25000,0},{"p1_l2_import","W",0,25000,0},
   {"p1_l3_import","W",0,25000,0},
+  {"p1_total_import","W",0,75000,0},{"p1_total_export","W",0,75000,0},
 }};
 // Allow one read-only preflight while a previously received P3 sample is
 // waiting for its matching P2 frame or has insufficient wire time left.
@@ -92,10 +93,10 @@ inline bool restart_load_ok(const ems_p2::Frame &f,const ems_p2::Frame *pending,
 }
 struct Observation {
   double pack1_soc{},pack2_soc{},pack1_voltage{},pack2_voltage{};
-  double pack1_current{},pack2_current{},discharge_w{},minimum_import_w{};
+  double pack1_current{},pack2_current{},discharge_w{},minimum_import_w{},net_import_w{};
   std::array<double,3> phase_import_w{};
   uint64_t valid_until_ms{},sample_at_ms{},phase_at_ms{};
-  std::array<int64_t,3> phase_report{};
+  std::array<int64_t,5> phase_report{};
 };
 // Both 16S packs must remain within the qualified cell range (>2.5 V).
 // Do not infer net direction or watts from an RMS current.
@@ -106,12 +107,11 @@ inline const char *limits(const Observation &o) {
   return nullptr;
 }
 inline double sink(const Observation &o) {
-  // At observed zero, use the smallest real import on any phase as
-  // a ceiling for the entire DC request, without assuming phase balance,
-  // credit for conversion losses, or credit for power already exported.
-  // Never spend the measured residual twice. A source change can still
-  // change net flow during a trial, so this is not an export guarantee.
-  const double budget=o.minimum_import_w-std::abs(o.discharge_w);
+  // Total battery DC goal. Net P1 demand subtracts measured export and
+  // does not assume balanced allocation, a CT export clamp or AC losses.
+  // Keep the per-phase electrical limits separate. Per-phase reverse flow
+  // can occur; this is a total-net budget, not an export guarantee.
+  const double budget=o.net_import_w-std::abs(o.discharge_w);
   // A setpoint below the existing +/-1 A per-pack zero band would not
   // produce distinguishable evidence. Quantise before checking this.
   return std::floor(budget/15)*15>o.pack1_voltage+o.pack2_voltage?budget:0;
@@ -119,7 +119,7 @@ inline double sink(const Observation &o) {
 inline bool measured_effect(const Observation &o,unsigned applied) {
   return applied && applied<=500 && o.discharge_w>o.pack1_voltage+o.pack2_voltage &&
     o.discharge_w<=500 && std::abs(o.discharge_w-applied)<=o.pack1_voltage+o.pack2_voltage &&
-    o.pack1_current<=1 && o.pack2_current<=1 && o.minimum_import_w>0;
+    o.pack1_current<=1 && o.pack2_current<=1 && o.net_import_w>0;
 }
 class Receiver {
  public:
@@ -174,6 +174,13 @@ class Receiver {
          w.age_s[24+i]>=12) return {};
       remaining=std::min(remaining,12-w.age_s[24+i]);
     }
+    // The total import and export must belong to the same P1 measurement
+    // cycle as the phase currents and powers. No cached/synthetic zeros.
+    for(size_t j=7;j<9;++j) {
+      for(size_t k=0;k<3;++k)
+        if(std::abs(f.rows[j].reported-p[24+k].reported)>2 ||
+           std::abs(f.rows[j].reported-f.rows[4+k].reported)>2) return {};
+    }
     const auto voltage_ok=[&](size_t base,double v) {
       return v>=16*p[base+4].value-1 && v<=16*p[base+5].value+1;
     };
@@ -190,10 +197,16 @@ class Receiver {
       o.phase_report[i]=f.rows[4+i].reported;
     }
     o.minimum_import_w=*std::min_element(o.phase_import_w.begin(),o.phase_import_w.end());
+    // If the phase and total meters disagree, never spend more than the
+    // observed phase imports. Subtract the total export before granting.
+    const double phase_sum=o.phase_import_w[0]+o.phase_import_w[1]+o.phase_import_w[2];
+    o.net_import_w=std::min(phase_sum,f.rows[7].value)-f.rows[8].value;
+    o.phase_report[3]=f.rows[7].reported;
+    o.phase_report[4]=f.rows[8].reported;
     o.valid_until_ms=std::min(w.valid_until_ms,mono+uint64_t(std::floor(remaining*1000)));
     const auto sample_age=uint64_t(std::ceil(std::max({ages[1],ages[3],w.age_s[0],w.age_s[12]})*1000))+1000;
     o.sample_at_ms=mono>sample_age?mono-sample_age:0;
-    const auto phase_age=uint64_t(std::ceil(std::max({ages[4],ages[5],ages[6],
+    const auto phase_age=uint64_t(std::ceil(std::max({ages[4],ages[5],ages[6],ages[7],ages[8],
       w.age_s[24],w.age_s[25],w.age_s[26]})*1000))+1000;
     o.phase_at_ms=mono>phase_age?mono-phase_age:0;
     return o;

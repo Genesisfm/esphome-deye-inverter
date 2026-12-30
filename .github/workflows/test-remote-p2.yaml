@@ -1,7 +1,7 @@
 name: Supervised P2 and P3 receiver, RTU and stock lock
 on:
   push:
-    branches: [codex/388-p2-zero-commissioning, codex/388-p2-stable-discharge, codex/388-p2-auto-preflight, codex/388-p2-entry-fault-origin, codex/388-p2-source-handover, codex/388-p2-coherent-source, codex/388-p2-passive-verification, codex/388-p2-compact-status, codex/388-p2-transaction-budget, codex/388-p2-verified-return, codex/388-p2-independent-stop, codex/388-p2-verified-maintenance-restart, codex/388-p3-500w-bench, p3-discharge-receiver-contract, p3-bounded-preflight-wait, p3-baseline-blocker-diagnostics, p3-status-stack]
+    branches: [codex/388-p2-zero-commissioning, codex/388-p2-stable-discharge, codex/388-p2-auto-preflight, codex/388-p2-entry-fault-origin, codex/388-p2-source-handover, codex/388-p2-coherent-source, codex/388-p2-passive-verification, codex/388-p2-compact-status, codex/388-p2-transaction-budget, codex/388-p2-verified-return, codex/388-p2-independent-stop, codex/388-p2-verified-maintenance-restart, codex/388-p3-500w-bench, p3-discharge-receiver-contract, p3-bounded-preflight-wait, p3-baseline-blocker-diagnostics, p3-status-stack, p3-total-net-budget]
 concurrency:
   group: p2-esp-${{ github.ref }}
   cancel-in-progress: true
