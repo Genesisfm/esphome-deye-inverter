@@ -215,9 +215,12 @@ int main() {
   assert(sample().entry.current); // change is not a veto while both frames meet the limits
   n.output_a[0]=20;assert(!sample().entry.current);n.output_a[0]=4;
   n.cap109=90;assert(!sample().entry.current);n.cap109=120;
-  n.heartbeat=std::string(32,'a');
-  auto gap=sample();assert(!gap.entry.current && gap.wait_for_sample);
-  n.heartbeat=qualified->frame.token;
+  // Heartbeat and observation tokens need not arrive in lockstep. Test
+  // a genuinely expired coherent window instead of a different live token.
+  auto stale_i=i;stale_i.now+=12000;
+  auto stale_n=n;stale_n.wall+=12;
+  auto gap=physical_discharge_evidence(q,stale_i,stale_n,jk,power,why);
+  assert(!gap.entry.current && gap.wait_for_sample);
   assert(std::string(jk.poll(n.wall+1,i.now+1000))=="ACCEPTED_AFTER_CLOCK_CATCHUP");
   i.phase=Phase::ZeroObservation;i.activated_at=26000;i.last_raw=28000;
   n.remote[0]=1;n.remote[1]=26001;n.remote[2]=102;n.bus[0]=103;
