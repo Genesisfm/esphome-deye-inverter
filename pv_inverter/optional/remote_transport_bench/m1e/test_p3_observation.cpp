@@ -165,6 +165,19 @@ int main() {
   auto qualified=jk.qualified_window(n.wall,i.now,n.heartbeat,true,false);
   assert(qualified && jk.stable_discharge(*qualified) && !jk.stable_baseline(*qualified));
   assert(!jk.qualified_window(n.wall,i.now,n.heartbeat,true,true));
+  // Regression: idle status + P3 report while P2 is blocked by TOU load.
+  // Never reuse the previous window when a report goes stale.
+  ems_p2::SourceWindow report{};
+  for(unsigned k=0;k<256;++k) {
+    assert(jk.read_window(report,n.wall,i.now,n.heartbeat));
+    assert(!jk.qualifies(report,true,true) && jk.qualifies(report,true,false));
+    assert(!baseline(n,jk,report,i.now,true));
+    auto observed=power.observe(report,n.wall,i.now);
+    assert(observed && !limits(*observed) && !sink(*observed));
+    assert(!jk.read_window(report,n.wall+12,i.now+12000,n.heartbeat));
+    assert(!power.observe(report,n.wall,i.now) && !jk.qualifies(report,true,false));
+  }
+  assert(qualified->current && qualified->frame.token==n.heartbeat);
   n.output_a[2]=20;assert(!sample().entry.current);
   n.output_a[2]=5;
   n.relay=0;assert(!sample().entry.current);n.relay=5;

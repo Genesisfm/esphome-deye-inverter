@@ -1,5 +1,12 @@
 # Supervised zero and separately armed, one-shot P3 discharge. Requires exact M1c overlay, remote API,
 # timing monitor, watchdog, readbacks and observation package. No boot arming.
+# Only the supervised ESP32 receiver. Reserve headroom for the native API,
+# JSON and Modbus callbacks on the same ESPHome loop task.
+esp32:
+  framework:
+    advanced:
+      loop_task_stack_size: 12288
+
 # Timestamp existing 627..635 sensors locally. Never enqueue another poll.
 globals:
   - id: ems_p3_ac_stamp

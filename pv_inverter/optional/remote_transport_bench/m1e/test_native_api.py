@@ -102,6 +102,8 @@ async def scenario(fd,zero=False,expiry=None,handover=None,power500=None,dischar
             response=await client.execute_service(names["ems_remote_"+name],data or {},return_response=True,timeout=3)
             assert response is not None and response.success, response
             value=json.loads(response.response_data)
+            if name=="discharge_status":
+                assert len(response.response_data)<=4096 and value["accepted"],value
             if name in ("status", "p2_diagnostics"):
                 assert len(response.response_data) <= 4096, (name,len(response.response_data))
                 assert value["accepted"],value
@@ -173,6 +175,13 @@ async def scenario(fd,zero=False,expiry=None,handover=None,power500=None,dischar
             assert len(detailed["rows"])==27 and detailed["rows"]["pack1_current"]["value"]==.125,detailed
             assert "rows" not in observed,observed
             print("P2 COMPACT STATUS + SEPARATE 27-ROW DIAGNOSTICS PASS")
+            # Exercise the same three read-only actions as the EMS page.
+            for _ in range(12):
+                for name in ("status","p2_diagnostics","discharge_status"):
+                    row=await call(name)
+                    assert row["boot"]==status["boot"] and "last_accepted" not in row,row
+            quiet(fd,.05)
+            print("REPEATED STATUS / DIAGNOSTICS / P3 PASS: SAME BOOT, NO RTU WRITES")
             client.send_home_assistant_state("sensor.ems_p2_observation","packet","bad-packet")
             for _ in range(30):
                 observed=(await call("status"))["local_observations"]["p2_observations"]

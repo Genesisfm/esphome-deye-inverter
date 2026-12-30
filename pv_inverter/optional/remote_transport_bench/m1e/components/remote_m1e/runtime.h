@@ -24,6 +24,10 @@
 #include <cstdlib>
 #else
 #include <esp_random.h>
+#ifdef EMS_M3B_FENCED_DRIVER
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#endif
 #endif
 
 namespace ems_m1e {
@@ -397,12 +401,12 @@ class Runtime final : public esphome::Component {
     o["receiver_wall_s"]=wall;
     o["last_row_count"]=p2_row_count_;
     o["last_bad_row"]=p2_bad_row_;
-    o["snapshot_complete_current"]=p2_.complete(wall,now,heartbeat);
+    const bool current=p2_.read_window(report_window_,wall,now,heartbeat);
+    o["snapshot_complete_current"]=current;
     // Informational ordering/clock state; not a new authorization flag.
     o["source_handover"]=p2_.pending() || (p2_.present() && heartbeat!=p2_.frame().token);
     // Diagnostic-only upper bound. Never grants a driver ticket.
-    if(auto window=p2_.source_window(wall,now,heartbeat))
-      o["source_window_until_ms"]=std::to_string(window->valid_until_ms);
+    if(current) o["source_window_until_ms"]=std::to_string(report_window_.valid_until_ms);
     if(!p2_.present()) return;
     o["captured_epoch_s"]=p2_.frame().captured;
     if(!detailed) return;
@@ -442,6 +446,11 @@ class Runtime final : public esphome::Component {
     root["version"]=1;
     root["accepted"]=true;
     root["reason"]="P2_DIAGNOSTICS";
+#if !defined(USE_HOST) && defined(EMS_M3B_FENCED_DRIVER)
+    // Minimum unused stack on the calling task since boot. Diagnostic only.
+    root["task_stack_low_water"]=uxTaskGetStackHighWaterMark(nullptr);
+    root["loop_stack_configured"]=ESPHOME_LOOP_TASK_STACK_SIZE;
+#endif
     root["boot"]=std::to_string(boot_);
     root["receiver_now_ms"]=std::to_string(esphome::millis_64());
     root["live_authorized"]=false;
@@ -475,55 +484,7 @@ class Runtime final : public esphome::Component {
     root["p3_provider"]=false;
 #endif
 #if !defined(USE_HOST) && defined(EMS_M3B_FENCED_DRIVER)
-    root["p3_native_at_ms"]=std::to_string(p2_native_at_);
-    const auto now=esphome::millis_64();
-    const char *why=p2_readiness_reason(now,true);
-    root["p3_dynamic_baseline"]=true;
-    if(candidate_ && candidate_->discharge_stop_reason())
-      root["p3_stop_reason"]=candidate_->discharge_stop_reason();
-    root["p3_preflight_wait_supported"]=true;
-    root["p3_ready"]=!why;
-    root["p3_reason"]=p3_mode_ && p2_issued_?p3_outcome_:(why?why:"READY");
-    auto measurement=root["p3_measurements"].to<JsonObject>();
-    measurement["received"]=p3_source_.present();
-    measurement["reason"]=p3_source_reason_;
-    measurement["ready"]=false;
-    if(p2_inputs_) {
-      const auto n=p2_inputs_();const auto t=esphome::millis_64();
-      if(auto w=p2_.qualified_window(n.wall,t,n.heartbeat,false,false)) {
-        if(!p2_issued_) {
-          const auto transfer=ems_p3::transfer(n,w->frame,t);
-          if(transfer.until>t) {
-            auto out=measurement["output_a"].to<JsonArray>();
-            auto projected=measurement["transfer_a"].to<JsonArray>();
-            for(auto a:transfer.output) out.add(a);
-            for(auto a:transfer.projected) projected.add(a);
-            measurement["output_age_ms"]=12000-(transfer.until-t);
-          }
-          // During the handoff to prepare, advertise only the real
-          // remaining entry budget. The provider rechecks before writing.
-          if(p3_mode_ && p2_armed_ && (!ems_p2::pack_values_ok(w->frame,true) ||
-             ems_p3::baseline(n,p2_,*w,t,true))) w->valid_until_ms=t;
-        }
-        if(auto o=p3_source_.observe(*w,n.wall,t)) {
-          measurement["ready"]=true;
-          measurement["pack1_soc"]=o->pack1_soc;measurement["pack2_soc"]=o->pack2_soc;
-          measurement["pack1_voltage"]=o->pack1_voltage;measurement["pack2_voltage"]=o->pack2_voltage;
-          measurement["pack1_current"]=o->pack1_current;measurement["pack2_current"]=o->pack2_current;
-          measurement["discharge_w"]=o->discharge_w;
-          measurement["minimum_phase_import_w"]=o->minimum_import_w;
-          auto imports=measurement["phase_import_w"].to<JsonArray>();
-          for(auto watts:o->phase_import_w) imports.add(watts);
-          measurement["observed_at_ms"]=std::to_string(o->sample_at_ms);
-          measurement["valid_until_ms"]=std::to_string(o->valid_until_ms);
-        }
-      }
-      if(fresh_word(n,0,t)) {
-        auto mode=root["p3_native_read"].to<JsonObject>();
-        mode["raw"]=n.remote[0];mode["read_at_ms"]=std::to_string(n.remote[1]-1);
-        mode["associated_request"]=std::to_string(n.remote[2]);
-      }
-    }
+    append_discharge_status(root);
 #endif
     // Keep this separate from P2's 4096-byte status.
     bound_status(root);
@@ -727,7 +688,8 @@ class Runtime final : public esphome::Component {
     auto rev=root["revisions"].to<JsonArray>();
     for(auto val:ticket.scope.revisions) rev.add(std::to_string(val));
   }
-  void reply(JsonObject root,bool accepted,const char *reason) {
+  // Release the common response frame before allocating the P3 presentation frame.
+  [[gnu::noinline]] void reply(JsonObject root,bool accepted,const char *reason) {
     root["version"]=1;
     root["p3_status_supported"]=true;
     root["accepted"]=accepted; // semantic response, transport success is not effect
@@ -764,14 +726,14 @@ class Runtime final : public esphome::Component {
       arm["restart_supported"]=true;
       arm["restart_ready"]=false;
       arm["restart_reason"]=restart_.reason;
-      arm["reset_available"]=p2_reset_permitted() && p2_preflight_.begun &&
-                             !p2_preflight_.active && p2_preflight_.mask==7;
+      arm["reset_available"]=p2_preflight_.begun && !p2_preflight_.active &&
+                             p2_preflight_.mask==7 && p2_reset_permitted();
       auto readiness=arm["readiness"].to<JsonObject>();
-      const auto *ready_reason=p2_readiness_reason(t);
+      const auto n=p2_inputs_?p2_inputs_():P2NativeInputs{};
+      const auto *ready_reason=p2_readiness_reason(n,t,false);
       readiness["ready"]=ready_reason==nullptr;
       readiness["reason"]=ready_reason?ready_reason:"READY";
       if(p2_inputs_) {
-        const auto n=p2_inputs_();
         arm["restart_ready"]=restart_.ready(n,p2_restart_permitted(n,t));
         readiness["cap108_a"]=n.cap108;readiness["cap109_a"]=n.cap109;readiness["cap128_a"]=n.cap128;
         readiness["bus_unpaired"]=std::to_string(n.bus[2]);
@@ -1105,22 +1067,80 @@ class Runtime final : public esphome::Component {
     return stamp && t>=stamp-1 && t-(stamp-1)<30000 && n.remote[3*index+2];
   }
   static bool native_ok(const P2NativeInputs &n) {return !ems_p2::native_gate_reason(n);}
+  // Control paths own their window. Reporting uses a separate preallocated
+  // window and cannot extend, replace or consume control evidence.
   const char *p2_prearm_gate(const P2NativeInputs &n,Time t,bool discharge=false) const {
+    ems_p2::SourceWindow w{};
+    return check_prearm(n,t,discharge,w);
+  }
+  const char *check_prearm(const P2NativeInputs &n,Time t,bool discharge,ems_p2::SourceWindow &w) const {
     if(const auto *reason=ems_p2::native_gate_reason(n)) return reason;
-    if(!p2_.source_window(n.wall,t,n.heartbeat)) return "P2_SOURCE_NOT_CURRENT";
-    if(discharge) return p3_gate(n,t);
-    const auto w=p2_.qualified_window(n.wall,t,n.heartbeat,true,true);
-    if(!w) return "P2_PACK_P1_OR_BASELINE_LIMIT";
-    if(!p2_.stable_baseline(*w)) return "P2_BASELINE_NEEDS_TWO_STABLE_REPORTS";
+    if(!p2_.read_window(w,n.wall,t,n.heartbeat)) return "P2_SOURCE_NOT_CURRENT";
+    if(discharge) return p3_gate(n,t,w);
+    if(!p2_.qualifies(w,true,true)) return "P2_PACK_P1_OR_BASELINE_LIMIT";
+    if(!p2_.stable_baseline(w)) return "P2_BASELINE_NEEDS_TWO_STABLE_REPORTS";
     return nullptr;
   }
-  const char *p2_readiness_reason(Time t,bool discharge=false) const {
+  const char *p2_readiness_reason(const P2NativeInputs &n,Time t,bool discharge) {
     using P=ems_m3b::Phase;
     if(p2_armed_ || p2_cancelled_ || p2_issued_ || accepted_request_) return "ARM_OR_COMMAND_ALREADY_USED";
     if(!candidate_ || !candidate_->available() || !p2_inputs_ ||
        candidate_->phase()!=P::Locked || !p2_transport_ready()) return "PROVIDER_OR_TRANSPORT_NOT_READY";
     if(p2_preflight_.begun) return p2_preflight_.active?"PREFLIGHT_RUNNING":"PREFLIGHT_RESET_REQUIRED";
-    return p2_prearm_gate(p2_inputs_(),t,discharge);
+    return check_prearm(n,t,discharge,report_window_);
+  }
+  [[gnu::noinline]] void append_discharge_status(JsonObject root) {
+    root["p3_native_at_ms"]=std::to_string(p2_native_at_);
+    const auto now=esphome::millis_64();
+    const auto n=p2_inputs_?p2_inputs_():P2NativeInputs{};
+    const char *why=p2_readiness_reason(n,now,true);
+    root["p3_dynamic_baseline"]=true;
+    if(candidate_ && candidate_->discharge_stop_reason())
+      root["p3_stop_reason"]=candidate_->discharge_stop_reason();
+    root["p3_preflight_wait_supported"]=true;
+    root["p3_ready"]=!why;
+    root["p3_reason"]=p3_mode_ && p2_issued_?p3_outcome_:(why?why:"READY");
+    auto measurement=root["p3_measurements"].to<JsonObject>();
+    measurement["received"]=p3_source_.present();
+    measurement["reason"]=p3_source_reason_;
+    measurement["ready"]=false;
+    if(p2_inputs_) {
+      const auto t=esphome::millis_64();
+      auto &w=report_window_;
+      if(p2_.read_window(w,n.wall,t,n.heartbeat) && p2_.qualifies(w,false,false)) {
+        if(!p2_issued_) {
+          const auto transfer=ems_p3::transfer(n,w.frame,t);
+          if(transfer.until>t) {
+            auto out=measurement["output_a"].to<JsonArray>();
+            auto projected=measurement["transfer_a"].to<JsonArray>();
+            for(auto a:transfer.output) out.add(a);
+            for(auto a:transfer.projected) projected.add(a);
+            measurement["output_age_ms"]=12000-(transfer.until-t);
+          }
+          // During the handoff to prepare, advertise only the real
+          // remaining entry budget. The provider rechecks before writing.
+          if(p3_mode_ && p2_armed_ && (!ems_p2::pack_values_ok(w.frame,true) ||
+             ems_p3::baseline(n,p2_,w,t,true))) w.valid_until_ms=t;
+        }
+        if(auto o=p3_source_.observe(w,n.wall,t)) {
+          measurement["ready"]=true;
+          measurement["pack1_soc"]=o->pack1_soc;measurement["pack2_soc"]=o->pack2_soc;
+          measurement["pack1_voltage"]=o->pack1_voltage;measurement["pack2_voltage"]=o->pack2_voltage;
+          measurement["pack1_current"]=o->pack1_current;measurement["pack2_current"]=o->pack2_current;
+          measurement["discharge_w"]=o->discharge_w;
+          measurement["minimum_phase_import_w"]=o->minimum_import_w;
+          auto imports=measurement["phase_import_w"].to<JsonArray>();
+          for(auto watts:o->phase_import_w) imports.add(watts);
+          measurement["observed_at_ms"]=std::to_string(o->sample_at_ms);
+          measurement["valid_until_ms"]=std::to_string(o->valid_until_ms);
+        }
+      }
+      if(fresh_word(n,0,t)) {
+        auto mode=root["p3_native_read"].to<JsonObject>();
+        mode["raw"]=n.remote[0];mode["read_at_ms"]=std::to_string(n.remote[1]-1);
+        mode["associated_request"]=std::to_string(n.remote[2]);
+      }
+    }
   }
   bool p2_reset_permitted() const {
     using P=ems_m3b::Phase;
@@ -1136,12 +1156,11 @@ class Runtime final : public esphome::Component {
     return ems_p2::near_zero_current(w.frame.rows[0].value) &&
            ems_p2::near_zero_current(w.frame.rows[12].value);
   }
-  const char *p3_gate(const P2NativeInputs &n,Time t) const {
+  const char *p3_gate(const P2NativeInputs &n,Time t,ems_p2::SourceWindow &w) const {
     if(!candidate_ || !candidate_->discharge_available()) return "P3_PROVIDER_MISSING";
-    auto w=p2_.qualified_window(n.wall,t,n.heartbeat,true,false);
-    if(!w) return "P3_PACK_OR_P1_HARD_LIMIT";
-    if(const auto *why=ems_p3::baseline(n,p2_,*w,t,true)) return why;
-    const auto o=p3_source_.observe(*w,n.wall,t);
+    if(!p2_.qualifies(w,true,false)) return "P3_PACK_OR_P1_HARD_LIMIT";
+    if(const auto *why=ems_p3::baseline(n,p2_,w,t,true)) return why;
+    const auto o=p3_source_.observe(w,n.wall,t);
     if(!o) return "P3_WAIT_FOR_MATCHING_JK_P1";
     if(const auto *block=ems_p3::limits(*o)) return block;
     if(o->valid_until_ms<=t+hub_->p2_trial_completion_ms()) return "P3_NEXT_SAMPLE_REQUIRED";
@@ -1232,6 +1251,8 @@ class Runtime final : public esphome::Component {
 #endif
   #endif
   ems_p2::Receiver p2_;
+  // Synchronous JSON rendering only. Always refilled before use, no references escape.
+  ems_p2::SourceWindow report_window_{};
   ems_p3::Receiver p3_source_;
   const char *p3_source_reason_{"P3_NOT_RECEIVED"};
   uint64_t p2_rx_count_{},p2_accepted_count_{},p2_next_check_{};
