@@ -358,7 +358,10 @@ class Runtime final : public esphome::Component {
     }
     ems_p3::Frame frame{};
     const auto parsed=esphome::json::parse_json(packet.substr(3),[&](JsonObject root) {
-      if(!root["v"].is<int>() || root["v"].as<int>()!=1 ||
+      if(root["v"].is<int>() && root["v"].as<int>()==1) {
+        p3_source_reason_="P3_MEETPAKKET_UPDATE_REQUIRED";return false;
+      }
+      if(!root["v"].is<int>() || root["v"].as<int>()!=2 ||
          !root["captured"].is<int64_t>() || !root["token"].is<const char*>()) return false;
       frame.token=root["token"].as<std::string>();frame.captured=root["captured"].as<int64_t>();
       auto rows=root["rows"].as<JsonArray>();
@@ -1095,6 +1098,7 @@ class Runtime final : public esphome::Component {
     const auto n=p2_inputs_?p2_inputs_():P2NativeInputs{};
     const char *why=p2_readiness_reason(n,now,true);
     root["p3_dynamic_baseline"]=true;
+    root["p3_total_net_budget"]=true;
     if(candidate_ && candidate_->discharge_stop_reason())
       root["p3_stop_reason"]=candidate_->discharge_stop_reason();
     root["p3_preflight_wait_supported"]=true;
@@ -1129,6 +1133,7 @@ class Runtime final : public esphome::Component {
           measurement["pack1_current"]=o->pack1_current;measurement["pack2_current"]=o->pack2_current;
           measurement["discharge_w"]=o->discharge_w;
           measurement["minimum_phase_import_w"]=o->minimum_import_w;
+          measurement["net_import_w"]=o->net_import_w;
           auto imports=measurement["phase_import_w"].to<JsonArray>();
           for(auto watts:o->phase_import_w) imports.add(watts);
           measurement["observed_at_ms"]=std::to_string(o->sample_at_ms);

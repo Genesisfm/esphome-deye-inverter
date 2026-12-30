@@ -369,12 +369,17 @@ abs(output W)/output V). Require <=22 A on each. Check the displayed
 output readings and wiring against the installation before using the
 supervised trial. This snapshot cannot bound changing loads, prove phase
 allocation of a new setpoint, or substitute for independent protection.
-No new Modbus poll or HA package. Confirm that sensors represent the
+No new Modbus poll. Confirm that sensors represent the
 inverter branch and that the observed AC transfer is plausible.
 
-At zero retain the smallest real phase import less absolute measured DC
-residual. When insufficient, allow up to 12 s from the first such zero
-for newer reports on all three phases within existing deadlines. No
+At zero use total net P1 demand (the smaller of total import and sum
+of phase imports, minus measured total export) less absolute measured DC
+residual. Install the P3 v2 observation package with both total-power
+sensors; do not infer export from clipped phase imports. When insufficient,
+allow up to 12 s from the first such zero for newer reports on the three
+phases and both total-power sensors within existing deadlines. Individual
+phase export may occur; no assumption of balanced allocation or CT export
+limiting in Remote Mode. Retain all per-phase current and transfer limits. No
 positive write on a repeated sample, no lease refresh. Stop on failure,
 expiry, cancellation or effect as before. 500 W is the request ceiling
 (495 W candidate at most), not a physical guarantee. No production grant.

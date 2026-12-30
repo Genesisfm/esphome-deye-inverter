@@ -39,7 +39,7 @@ struct DischargeCandidate {
 };
 // All energy and current inputs must already be qualified locally.
 // sink_budget_dc_w is a conservative DC-equivalent permitted sink,
-// incorporating per-phase and export constraints, not a raw AC P1 value.
+// incorporating net demand and export constraints, not a raw AC P1 value.
 // The lower voltage bound must cover the whole authorized window.
 inline std::optional<DischargeCandidate> encode_discharge_candidate(
     double dc_goal_w,double sink_budget_dc_w,double dcl_a,double native_discharge_cap_a,
