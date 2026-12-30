@@ -179,6 +179,18 @@ int main() {
   assert(window.offer(f,100,1000)==std::string("ACCEPTED"));
   auto w=window.source_window(100,1000,f.token);
   assert(w && w->valid_until_ms==13000 && w->age_s[0]==1 && w->frame.captured==100);
+  SourceWindow report{};
+  for(unsigned i=0;i<1000;++i) {
+    assert(window.read_window(report,100,1000+i,f.token));
+    assert(report.current && report.valid_until_ms>=12999 && report.valid_until_ms<=13000);
+    assert(report.frame.token==f.token);
+    // Rendering a report may narrow its deadline, never change the underlying grant.
+    report.valid_until_ms=1;
+  }
+  assert(!window.read_window(report,99,5000,f.token));
+  assert(!report.current && !report.valid_until_ms && !window.qualifies(report,false,false));
+  assert(window.read_window(report,104,5000,f.token));
+  assert(report.valid_until_ms==13000 && report.age_s[0]==5);
   auto later=window.source_window(104,5000,f.token);
   assert(later && later->valid_until_ms==w->valid_until_ms); // status does not renew
   assert(!window.source_window(99,5000,f.token));
@@ -198,6 +210,10 @@ int main() {
   assert(window.poll(105,6000)==std::string("ACCEPTED_AFTER_CLOCK_CATCHUP"));
   auto short_window=window.source_window(105,6000,newer.token);
   assert(short_window && short_window->age_s[6]==27 && short_window->valid_until_ms==9000);
+  assert(report.frame.token==f.token); // no alias across clock catchup
+  assert(window.read_window(report,105,6000,newer.token));
+  assert(report.frame.token==newer.token && report.valid_until_ms==9000);
+  assert(!window.read_window(report,108,9000,newer.token) && !report.current);
   assert(!window.source_window(108,9000,newer.token));
   assert(window.source_window(105,6000,f.token)); // packet arrived first
   // Stable discharge must be based on two distinct source reports per pack.

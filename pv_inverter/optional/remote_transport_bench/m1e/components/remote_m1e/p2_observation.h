@@ -327,57 +327,68 @@ class Receiver {
            mono>=received_ && double(initial_age_)+
            std::max(double(wall-wall_at_receive_),double(mono-received_)/1000.0)<12;
   }
-  std::optional<SourceWindow> source_window(int64_t wall,uint64_t mono,
-                                            const std::string &heartbeat) const {
+  // Caller-owned scratch for status. Expire it before every attempt, including
+  // early returns. The copied frame stays independent of future HA handovers.
+  bool read_window(SourceWindow &out,int64_t wall,uint64_t mono,
+                   const std::string &heartbeat) const {
+    out.current=false;
+    out.valid_until_ms=0;
     if(!snapshot_current(wall,mono,heartbeat) ||
-       (highest_offered_>frame_.captured && !pending_)) return std::nullopt;
+       (highest_offered_>frame_.captured && !pending_)) return false;
     // A valid but future-UTC packet can wait; it cannot renew or replace the
     // prior coherent observation. A malformed/expired/regressed candidate
     // is not a transition to tolerate, even if an old frame remains stored.
     if(pending_) {
       if(wall<pending_wall_ || mono<pending_mono_ || mono-pending_mono_>=12000)
-        return std::nullopt;
+        return false;
       for(size_t i=0;i<roles.size();++i) {
         const auto &s=pending_->rows[i];const auto &role=roles[i];
         if(!sample_valid(role,s,pending_->captured) ||
            (role.kind!=2 && double(pending_->captured-s.reported)+(role.kind==1?s.value:0)>=30))
-          return std::nullopt;
+          return false;
       }
     }
     const auto elapsed=std::max(double(wall-wall_at_receive_),double(mono-received_)/1000.0);
     double remaining=12-initial_age_-elapsed;
-    SourceWindow out{};
     for(size_t i=0;i<roles.size();++i) {
       const auto a=age(i,wall,mono);
-      if(a<0 || (roles[i].kind!=2 && a>=30)) return std::nullopt;
+      if(a<0 || (roles[i].kind!=2 && a>=30)) return false;
       out.age_s[i]=a;
       if(roles[i].kind!=2) remaining=std::min(remaining,30-a);
     }
     const auto ms=std::floor(remaining*1000);
-    if(!(ms>=1) || ms>12000) return std::nullopt;
+    if(!(ms>=1) || ms>12000) return false;
     const auto duration=uint64_t(ms);
-    if(mono>std::numeric_limits<uint64_t>::max()-duration) return std::nullopt;
+    if(mono>std::numeric_limits<uint64_t>::max()-duration) return false;
     out.valid_until_ms=mono+duration;
     out.frame=frame_;
     // Current means the coherent accepted frame is still fresh, NOT that
     // a pending packet has been clock-validated. Never count that packet
     // as physical effect or permit its data to renew this window.
     out.current=true;
-    return out;
+    return true;
   }
-  // One source qualification for EVERY phase (arm, prepare, submit, entry,
-  // observation and native confirmation). A pending future packet is
-  // evidence only to veto a conflicting or unsafe observation, never to
-  // authorize or extend it. Existing electrical limits are unchanged.
-  std::optional<SourceWindow> qualified_window(int64_t wall,uint64_t mono,
-      const std::string &heartbeat,bool admission,bool require_baseline) const {
-    auto w=source_window(wall,mono,heartbeat);
-    if(!w || !pack_values_ok(w->frame,admission) ||
-       (require_baseline && !baseline_values(w->frame))) return std::nullopt;
+  std::optional<SourceWindow> source_window(int64_t wall,uint64_t mono,
+                                            const std::string &heartbeat) const {
+    std::optional<SourceWindow> w{std::in_place};
+    if(!read_window(*w,wall,mono,heartbeat)) return std::nullopt;
+    return w;
+  }
+  // Apply to a just-read window only. Pending packets may veto, never grant.
+  bool qualifies(const SourceWindow &w,bool admission,bool require_baseline) const {
+    if(!w.current || !pack_values_ok(w.frame,admission) ||
+       (require_baseline && !baseline_values(w.frame))) return false;
     if(pending_ && (!pack_values_ok(*pending_,admission) ||
        (require_baseline && (!baseline_values(*pending_) ||
-        std::abs(pending_->rows[0].value-w->frame.rows[0].value)>2 ||
-        std::abs(pending_->rows[12].value-w->frame.rows[12].value)>2))))
+        std::abs(pending_->rows[0].value-w.frame.rows[0].value)>2 ||
+        std::abs(pending_->rows[12].value-w.frame.rows[12].value)>2))))
+      return false;
+    return true;
+  }
+  std::optional<SourceWindow> qualified_window(int64_t wall,uint64_t mono,
+      const std::string &heartbeat,bool admission,bool require_baseline) const {
+    std::optional<SourceWindow> w{std::in_place};
+    if(!read_window(*w,wall,mono,heartbeat) || !qualifies(*w,admission,require_baseline))
       return std::nullopt;
     return w;
   }

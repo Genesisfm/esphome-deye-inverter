@@ -1,7 +1,7 @@
 name: Supervised P2 and P3 receiver, RTU and stock lock
 on:
   push:
-    branches: [codex/388-p2-zero-commissioning, codex/388-p2-stable-discharge, codex/388-p2-auto-preflight, codex/388-p2-entry-fault-origin, codex/388-p2-source-handover, codex/388-p2-coherent-source, codex/388-p2-passive-verification, codex/388-p2-compact-status, codex/388-p2-transaction-budget, codex/388-p2-verified-return, codex/388-p2-independent-stop, codex/388-p2-verified-maintenance-restart, codex/388-p3-500w-bench, p3-discharge-receiver-contract, p3-bounded-preflight-wait, p3-baseline-blocker-diagnostics]
+    branches: [codex/388-p2-zero-commissioning, codex/388-p2-stable-discharge, codex/388-p2-auto-preflight, codex/388-p2-entry-fault-origin, codex/388-p2-source-handover, codex/388-p2-coherent-source, codex/388-p2-passive-verification, codex/388-p2-compact-status, codex/388-p2-transaction-budget, codex/388-p2-verified-return, codex/388-p2-independent-stop, codex/388-p2-verified-maintenance-restart, codex/388-p3-500w-bench, p3-discharge-receiver-contract, p3-bounded-preflight-wait, p3-baseline-blocker-diagnostics, p3-status-stack]
 concurrency:
   group: p2-esp-${{ github.ref }}
   cancel-in-progress: true
@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: esphome/esphome
-          ref: '2026.12.2'
+          ref: '2026.12.3'
           path: .api-upstream
           persist-credentials: false
       - uses: actions/setup-python@v5
@@ -86,6 +86,9 @@ jobs:
       - name: Full ESP32 candidate compile with deployable Modbus overlay, no upload
         if: matrix.build == 'candidate'
         run: python -m esphome compile .github/fixtures/deye_remote_p2_supervised_compile.yaml
+      - name: Check stack frames in the linked ESP32-S3 receiver
+        if: matrix.build == 'candidate'
+        run: python pv_inverter/optional/remote_transport_bench/m1e/check_status_stack.py
       - name: Full unmodified ESPHome ESP32 observation compile, no upload
         if: matrix.build == 'stock'
         run: python -m esphome compile .github/fixtures/deye_remote_observation_compile.yaml

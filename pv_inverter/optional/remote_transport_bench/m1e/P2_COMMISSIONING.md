@@ -385,3 +385,21 @@ action may perform one fresh correlated 1100=0 check and reboot the ESP.
 An owner, active trial, unknown outcome, fault, contradictory read or
 uncertain stop must not be cleared by restarting. Never retry a request
 of unknown delivery. This is not a communication-loss qualification.
+
+### ESP32-S3 status stack
+
+The captured previous-boot trace ends at FreeRTOS
+`vApplicationStackOverflowHook` on core 1. It does not identify a task or
+application caller. The supervised package reserves 12 KiB for the ESPHome
+loop task. Status rendering reuses one receiver-owned, freshly filled
+window. Control decisions continue to use their own snapshots. The candidate
+build checks both non-inlined Xtensa frames independently against 2 KiB.
+This is a regression check, not a bound on the whole call chain.
+
+After updating, first observe without arming. Compare boot ID and increasing
+receiver time across repeated status, P3 and diagnostics requests. Record
+`loop_stack_configured` and `task_stack_low_water` in the detailed P2
+response. The latter is the minimum unused stack reported by FreeRTOS on
+the calling task since startup. A new boot, missing response or new crash
+requires investigation before any trial. Never use a reboot to clear an
+unresolved trial or as a substitute for confirming native control.
