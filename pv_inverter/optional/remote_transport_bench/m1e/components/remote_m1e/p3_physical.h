@@ -84,8 +84,16 @@ inline DischargeRuntimeEvidence physical_discharge_evidence(
     if(phase==P::Locked && (!fresh_word(n,0,t) || c.mode!=Mode::Native ||
        !fresh_word(n,3,t) || n.remote[9]!=2 ||
        !fresh_word(n,6,t) || n.remote[18]!=i.soc)) return v;
-    auto w=p2.qualified_window(n.wall,t,n.heartbeat,!native_stage,false);
-    if(!w) {outcome="P3_JK_P1_OR_BASELINE_NOT_QUALIFIED";return v;}
+    auto w=p2.source_window(n.wall,t,n.heartbeat);
+    if(!w) {
+      // The driver may wait only before activation has been sent, within
+      // the original entry deadline. No source means no wire admission.
+      v.wait_for_sample=phase==P::Entry && !i.activated_at && c.mode==Mode::Native;
+      outcome="P3_WAIT_FOR_MATCHING_JK_P1";return v;
+    }
+    if(!p2.qualifies(*w,!native_stage,false)) {
+      outcome="P3_JK_P1_OR_BASELINE_NOT_QUALIFIED";return v;
+    }
     if(baseline) {
       if(const auto *why=ems_p3::baseline(n,p2,*w,t,phase==P::Locked)) {outcome=why;return v;}
     }
@@ -143,6 +151,7 @@ inline DischargeRuntimeEvidence physical_discharge_evidence(
       outcome=!bounded?"P3_POWER_OR_DIRECTION_LIMIT":
         v.effect_verified?"P3_EFFECT_OBSERVED":"P3_WAIT_EFFECT";
     }
+    if(phase==P::Entry) outcome="P3_ENTRY_QUALIFIED";
     if(native_stage) {
       v.native_verified=c.native_baseline && i.native_at && !p2.pending();
       v.observed_at=i.native_at;

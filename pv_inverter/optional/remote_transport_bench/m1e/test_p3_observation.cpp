@@ -183,7 +183,7 @@ int main() {
   packet(10000,'1',-26,0);
   auto single=jk.qualified_window(n.wall,i.now,n.heartbeat,true,false);
   assert(single && !jk.stable_discharge(*single));
-  packet(20000,'2',-26,0);
+  packet(20000,'2',-47,0); // large normal TOU load step (e.g. Quooker)
   auto qualified=jk.qualified_window(n.wall,i.now,n.heartbeat,true,false);
   assert(qualified && jk.stable_discharge(*qualified) && !jk.stable_baseline(*qualified));
   assert(!jk.qualified_window(n.wall,i.now,n.heartbeat,true,true));
@@ -207,7 +207,21 @@ int main() {
   assert(entry.entry.admission(q,i.now,i.completion));
   assert(!entry.entry.candidate(q,i.now,i.completion)); // no pre-zero positive grant
   i.phase=Phase::Entry;
+  auto pending=qualified->frame;
+  pending.token=std::string(32,'9');pending.captured=n.wall+1;
+  pending.rows[0].value=-26;pending.rows[12].value=-26;
+  for(auto &row:pending.rows) row.reported=pending.captured;
+  assert(std::string(jk.offer(pending,n.wall,i.now))=="WAITING_FOR_CLOCK");
+  assert(sample().entry.current); // change is not a veto while both frames meet the limits
   n.output_a[0]=20;assert(!sample().entry.current);n.output_a[0]=4;
+  n.cap109=90;assert(!sample().entry.current);n.cap109=120;
+  // Heartbeat and observation tokens need not arrive in lockstep. Test
+  // a genuinely expired coherent window instead of a different live token.
+  auto stale_i=i;stale_i.now+=12000;
+  auto stale_n=n;stale_n.wall+=12;
+  auto gap=physical_discharge_evidence(q,stale_i,stale_n,jk,power,why);
+  assert(!gap.entry.current && gap.wait_for_sample);
+  assert(std::string(jk.poll(n.wall+1,i.now+1000))=="ACCEPTED_AFTER_CLOCK_CATCHUP");
   i.phase=Phase::ZeroObservation;i.activated_at=26000;i.last_raw=28000;
   n.remote[0]=1;n.remote[1]=26001;n.remote[2]=102;n.bus[0]=103;
   packet(30000,'3',-.25,550);

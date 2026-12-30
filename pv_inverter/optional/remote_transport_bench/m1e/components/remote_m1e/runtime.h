@@ -878,6 +878,13 @@ class Runtime final : public esphome::Component {
     v.stop_authorized=e.correlated;v.stop_until=r.stop_by_ms;
     v.continuation_ok=e.correlated;
     const auto test=std::string_view(std::getenv("EMS_P3_DISCHARGE_CASE"));
+    if(test=="preactivation") {
+      // Inject loss only after the first native staging pair has drained.
+      if(phase==P::Entry && candidate_->last_raw_read_at()) {
+        e.current=false;e.context.local_ok=false;v.stop_authorized=false;
+      }
+      if(phase==P::Exit) {e.context.mode=Mode::Native;v.stop_authorized=false;}
+    }
     if(test=="delayed" && phase==P::ZeroObservation) {
       e.defer_sink_until_zero=true;
       const bool early=t<candidate_phase_at_+750;

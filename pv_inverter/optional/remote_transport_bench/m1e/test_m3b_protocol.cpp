@@ -122,10 +122,20 @@ int main() {
     // Native TOU can cover the load. Only a fresh post-zero watt budget
     // may select the positive word, and only downwards.
     Sequence physical;e.defer_sink_until_zero=true;e.sink_dc_w=0;
+    Sequence abandoned;assert(abandoned.begin_discharge_trial(q,e,1000,3000));
+    pair(abandoned,1101,60);pair(abandoned,1104,1);
+    assert(abandoned.abort_discharge_before_activation());
+    ack(abandoned,1100,0,false);
+    assert(abandoned.phase()==Phase::NativeObservation && !abandoned.next());
+    assert(!abandoned.abort_discharge_before_activation());
+    assert(abandoned.native_observed());
+    assert(!abandoned.begin_discharge_trial(q,e,1000,3000));
     assert(physical.begin_discharge_trial(q,e,1000,3000));
     pair(physical,1101,60);pair(physical,1104,1);
     ack(physical,1105,2,false);ack(physical,1110,800,false);
-    pair(physical,1109,0);pair(physical,1100,1);ack(physical,1101,60,false,true);
+    pair(physical,1109,0);ack(physical,1100,1,true);
+    assert(!physical.abort_discharge_before_activation());
+    ack(physical,1100,1,false);ack(physical,1101,60,false,true);
     e.context.mode=Mode::Remote;
     assert(!physical.select_discharge(e,2100,3000));
     assert(!physical.next());
