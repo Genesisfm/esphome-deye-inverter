@@ -1,0 +1,38 @@
+name: Native EMS profile
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/test-native-ems.yaml"
+      - ".github/fixtures/deye_native_ems_compile.yaml"
+      - "pv_inverter/deye_hybrid_3p_lv*.yaml"
+      - "pv_inverter/optional/ems_*"
+      - "pv_inverter/optional/test_ems_*"
+      - "pv_inverter/packages/deye_hybrid_3p/**"
+      - "pv_inverter/packages/init.yaml"
+      - "pv_inverter/shared/**"
+
+permissions:
+  contents: read
+concurrency:
+  group: native-ems-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Local fallback and maintenance guards
+        run: |
+          python3 pv_inverter/optional/test_ems_local_fallback.py
+          python3 pv_inverter/optional/test_ems_native_maintenance.py
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Compile stock ESP32-S3 profile, no upload
+        run: |
+          python -m pip install esphome==2026.12.3
+          python -m esphome compile .github/fixtures/deye_native_ems_compile.yaml

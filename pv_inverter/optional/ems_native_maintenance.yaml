@@ -1,0 +1,169 @@
+# Explicit maintenance only, stock Modbus. No pack command, write or automatic retry.
+# EMS checks operator intent, ownership, JK, P1 and EV before requesting a restart.
+# A status read never starts an RTU request. A restart can issue one FC03 only.
+globals:
+  - id: ems_native_boot
+    type: uint64_t
+    restore_value: false
+  - id: ems_native_session
+    type: uint64_t
+    restore_value: false
+  - id: ems_native_gate
+    type: 'std::function<const char *()>'
+    restore_value: false
+  - id: ems_native_used
+    type: bool
+    restore_value: false
+  - id: ems_native_result
+    type: std::string
+    restore_value: false
+    initial_value: '"NOT_REQUESTED"'
+  - id: ems_native_started
+    type: uint64_t
+    restore_value: false
+  - id: ems_native_floor
+    type: uint64_t
+    restore_value: false
+  - id: ems_native_errors
+    type: uint64_t
+    restore_value: false
+  - id: ems_native_reply
+    type: uint64_t
+    restore_value: false
+  - id: ems_native_reply_at
+    type: uint64_t
+    restore_value: false
+
+esphome:
+  on_boot:
+    - priority: 600
+      then:
+        - lambda: |-
+            auto nonce = []() -> uint64_t {
+              return (uint64_t(random_uint32()) << 32) | random_uint32();
+            };
+            id(ems_native_boot) = nonce();
+            id(ems_native_session) = nonce();
+            id(ems_native_gate) = []() -> const char * {
+              if (!id(ems_native_boot) || !id(ems_native_session)) return "BOOT_LOCKED";
+              const uint32_t now = millis();
+              if (!id(ems_watchdog_token_seen) || id(ems_watchdog_count) < 2 ||
+                  uint32_t(now - id(ems_watchdog_last_ms)) >= 15000U) return "HEARTBEAT_STALE";
+              if (!id(ems_watchdog_ccl_seen) || !id(ems_watchdog_dcl_seen) ||
+                  uint32_t(now - id(ems_watchdog_ccl_ms)) >= 30000U ||
+                  uint32_t(now - id(ems_watchdog_dcl_ms)) >= 30000U) return "BMS_STALE";
+              if (!id(ems_fb_started) || id(ems_fb_mask) || id(ems_fb_seen) != 15U ||
+                  !(id(ems_fb_relay_word) & 4U) ||
+                  uint32_t(now - id(ems_fb_ms108)) >= 30000U ||
+                  uint32_t(now - id(ems_fb_ms109)) >= 30000U ||
+                  uint32_t(now - id(ems_fb_ms128)) >= 30000U ||
+                  uint32_t(now - id(ems_fb_ms552)) >= 30000U) return "LOCAL_READBACK_UNAVAILABLE";
+              for (float value : {id(ems_watchdog_bms_reg212).state, id(ems_watchdog_bms_reg213).state,
+                                  id(ems_readback_reg108).state, id(ems_readback_reg109).state,
+                                  id(ems_readback_reg128).state}) {
+                if (!std::isfinite(value) || value <= 0) return "LIMIT_UNAVAILABLE";
+              }
+              const auto &bus = id(ems_modbus_timing_stats);
+              if (!bus[8] || (bus[5] && bus[7] != 3 && bus[7] != 4)) return "BUS_NOT_READY";
+              return nullptr;
+            };
+
+api:
+  actions:
+    - action: ems_native_status
+      supports_response: only
+      then:
+        - api.respond:
+            data: !lambda |-
+              const char *blocked = id(ems_native_gate) ? id(ems_native_gate)() : "BOOT_LOCKED";
+              root["reason"] = "NATIVE_STATUS";
+              root["boot"] = std::to_string(id(ems_native_boot));
+              root["session"] = std::to_string(id(ems_native_session));
+              root["restart_ready"] = !blocked && !id(ems_native_used);
+              if (id(ems_native_used)) root["restart_reason"] = id(ems_native_result);
+              else root["restart_reason"] = blocked ? blocked : "READY";
+    - action: ems_native_restart
+      variables:
+        expected_boot: string
+        expected_session: string
+      then:
+        - if:
+            condition:
+              lambda: |-
+                return !id(ems_native_used) && id(ems_native_gate) && !id(ems_native_gate)() &&
+                    !expected_boot.empty() && !expected_session.empty() && expected_boot.size() <= 20 && expected_session.size() <= 20 &&
+                    std::string(expected_boot.c_str(), expected_boot.size()) == std::to_string(id(ems_native_boot)) &&
+                    std::string(expected_session.c_str(), expected_session.size()) == std::to_string(id(ems_native_session));
+            then:
+              - lambda: |-
+                  const auto &bus = id(ems_modbus_timing_stats);
+                  id(ems_native_used) = true;
+                  id(ems_native_started) = millis_64();
+                  id(ems_native_floor) = bus[0];
+                  id(ems_native_errors) = bus[2] + bus[3] + bus[4];
+                  id(ems_native_result) = "READING_1100";
+              - modbus_client.read_holding_registers:
+                  modbus_id: ${ems_monitor_hub}
+                  address: ${ems_monitor_slave}
+                  start_address: 1100
+                  count: 1
+                  continuous: false
+                  on_response:
+                    - lambda: |-
+                        // The typed terminal precedes the monitor callback in ESPHome 2026.12.3.
+                        const auto &bus = id(ems_modbus_timing_stats);
+                        const auto now = millis_64();
+                        if (id(ems_native_result) != "READING_1100" || values.size() != 1 ||
+                            values[0] != 0 || !bus[5] || bus[7] != 3 || bus[6] < id(ems_native_started) ||
+                            bus[6] > now || bus[0] <= id(ems_native_floor) || id(ems_native_reply)) {
+                          id(ems_native_result) = "READ_REJECTED";
+                          return;
+                        }
+                        id(ems_native_reply) = bus[0];
+                        id(ems_native_reply_at) = now;
+                  on_error:
+                    - lambda: id(ems_native_result) = "READ_ERROR";
+                  on_custom_response:
+                    - lambda: id(ems_native_result) = "READ_INVALID";
+                  on_not_sent:
+                    - lambda: id(ems_native_result) = "READ_NOT_SENT";
+                  on_no_response: !lambda |-
+                    id(ems_native_result) = "READ_TIMEOUT";
+                    return false;
+              # Never reboot inside a parser callback. Bound the outstanding request only.
+              - wait_until:
+                  condition:
+                    lambda: |-
+                      const auto &bus = id(ems_modbus_timing_stats);
+                      if (id(ems_native_result) != "READING_1100") return true;
+                      if (id(ems_native_gate)() || bus[21] > id(ems_native_floor) ||
+                          bus[2] + bus[3] + bus[4] != id(ems_native_errors)) {
+                        id(ems_native_result) = "RESTART_CONFLICT";
+                        return true;
+                      }
+                      return id(ems_native_reply) && !bus[5] && id(${ems_monitor_hub}).tx_buffer_empty() &&
+                             !id(${ems_monitor_hub}).tx_blocked();
+                  timeout: 10s
+              - if:
+                  condition:
+                    api.connected:
+                      state_subscription_only: true
+                  then:
+                    - lambda: |-
+                        const auto now = millis_64();
+                        const auto &bus = id(ems_modbus_timing_stats);
+                        const auto &word = id(ems_modbus_remote_words);
+                        if (id(ems_native_result) != "READING_1100") return;
+                        if (!id(ems_native_reply) || now < id(ems_native_started) ||
+                            now - id(ems_native_started) >= 10000U || id(ems_native_gate)() ||
+                            bus[21] > id(ems_native_floor) || bus[2] + bus[3] + bus[4] != id(ems_native_errors) ||
+                            word[0] != 0 || !word[1] || word[1] - 1 < id(ems_native_reply_at) ||
+                            word[1] - 1 > now || word[2] != id(ems_native_reply) ||
+                            bus[5] || !id(${ems_monitor_hub}).tx_buffer_empty() || id(${ems_monitor_hub}).tx_blocked()) {
+                          id(ems_native_result) = "RESTART_UNCONFIRMED";
+                          return;
+                        }
+                        id(ems_native_result) = "RESTART_CONFIRMED";
+                        App.safe_reboot();
+                  else:
+                    - lambda: id(ems_native_result) = "API_DISCONNECTED";

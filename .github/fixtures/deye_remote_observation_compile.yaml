@@ -1,7 +1,0 @@
-# Unmodified stock ESPHome compile, same ESP32 observation API as installation.
-# No driver, no writer, no credentials or upload.
-packages:
-  base: !include deye_remote_candidate_compile.yaml
-
-remote_m1e:
-  compile_candidate: false

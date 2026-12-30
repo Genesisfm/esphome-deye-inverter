@@ -1,0 +1,25 @@
+# Installation-specific ESP32-S3 profile, stock ESPHome Modbus.
+# See optional/EMS_NATIVE.md for the upgrade contract.
+packages:
+  hybrid: !include deye_hybrid_3p_lv.yaml
+  watchdog: !include optional/ems_watchdog.yaml
+  readback: !include optional/ems_fallback_readback.yaml
+  shadow: !include optional/ems_local_fallback_shadow.yaml
+  timing: !include optional/ems_modbus_timing_monitor.yaml
+  snapshot: !include optional/ems_remote_commissioning_snapshot.yaml
+  maintenance: !include optional/ems_native_maintenance.yaml
+
+substitutions:
+  ems_monitor_slave: "${modbus_inverter_address}"
+
+# Keep this installation's disconnect override. Upstream would write defaults.
+api:
+  reboot_timeout: 0s
+  on_client_disconnected: !remove
+wifi:
+  reboot_timeout: 0s
+
+esp32:
+  framework:
+    advanced:
+      loop_task_stack_size: 12288
