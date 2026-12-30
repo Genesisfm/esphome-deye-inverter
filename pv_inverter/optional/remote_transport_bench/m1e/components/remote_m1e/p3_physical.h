@@ -15,6 +15,7 @@ struct DischargeRuntimeEvidence {
   double measured_discharge_w{};
   uint64_t request_counter{};
   bool wait_for_sample{},pair_in_transit{};
+  const char *blocker{};  // static reason for this sample, latched only on a real stop
   std::array<int64_t,5> phase_report{};
 };
 
@@ -77,31 +78,40 @@ inline DischargeRuntimeEvidence physical_discharge_evidence(
     // mode-off and verification reads, also after heartbeat or source loss.
     v.stop_authorized=e.correlated && i.activated_at &&
       t<r.stop_by_ms && c.mode!=Mode::Unknown;
-    if(!e.correlated || !r.confirmation_fits(t)) return v;
-    if(const auto *block=ems_p2::native_gate_reason(n)) {outcome=block;return v;}
+    if(!e.correlated || !r.confirmation_fits(t)) {
+      v.blocker=!e.correlated?"P3_BUS_NOT_CORRELATED":"P3_RETURN_DEADLINE";return v;
+    }
+    if(const auto *block=ems_p2::native_gate_reason(n)) {v.blocker=outcome=block;return v;}
     const bool native_stage=phase==P::NativeObservation;
     const bool baseline=phase==P::Locked || (phase==P::Entry && !i.activated_at);
     if(phase==P::Locked && (!fresh_word(n,0,t) || c.mode!=Mode::Native ||
        !fresh_word(n,3,t) || n.remote[9]!=2 ||
        !fresh_word(n,6,t) || n.remote[18]!=i.soc)) return v;
+    const bool verifying=phase==P::Entry && i.activated_at;
+    const bool remote=c.mode==Mode::Remote && fresh_word(n,0,t) && i.activated_at;
+    if(verifying && !remote) {v.blocker=outcome="P3_MODE_NOT_CONFIRMED";return v;}
     auto w=p2.source_window(n.wall,t,n.heartbeat);
     if(!w) {
       // The driver may wait only before activation has been sent, within
       // the original entry deadline. No source means no wire admission.
       v.wait_for_sample=phase==P::Entry && !i.activated_at && c.mode==Mode::Native;
-      outcome="P3_WAIT_FOR_MATCHING_JK_P1";return v;
+      v.blocker="P3_SOURCE_NOT_CURRENT";outcome="P3_WAIT_FOR_MATCHING_JK_P1";return v;
     }
     if(!p2.qualifies(*w,!native_stage,false)) {
-      outcome="P3_JK_P1_OR_BASELINE_NOT_QUALIFIED";return v;
+      v.blocker=outcome="P3_JK_P1_OR_BASELINE_NOT_QUALIFIED";return v;
     }
     if(baseline) {
-      if(const auto *why=ems_p3::baseline(n,p2,*w,t,phase==P::Locked)) {outcome=why;return v;}
+      if(const auto *why=ems_p3::baseline(n,p2,*w,t,phase==P::Locked)) {v.blocker=outcome=why;return v;}
     }
     const auto o=extra.observe(*w,n.wall,t);
     if(!o) {
       // No new power grant. Allow an asynchronous sensor handover at
       // zero only. Under load missing evidence requests mode-off.
-      v.wait_for_sample=extra.present() && !i.output_at;
+      v.blocker="P3_JK_P1_NOT_MATCHED";
+      // After FC03 1100=1 we may only wait for the missing companion.
+      // A stale mode, failed P2 check or mismatched newer P3 cannot wait.
+      v.wait_for_sample=!i.cancelled && !i.output_at &&
+        (verifying?extra.waiting_for_pair(*w):extra.present());
       v.pair_in_transit=phase==P::EffectObservation && !i.cancelled &&
         extra.waiting_for_pair(*w) && c.mode==Mode::Remote &&
         std::min(n.dcl,n.cap109)*40>=i.applied &&
@@ -111,7 +121,7 @@ inline DischargeRuntimeEvidence physical_discharge_evidence(
       return v;
     }
     if(!native_stage) {
-      if(const auto *block=ems_p3::limits(*o)) {outcome=block;return v;}
+      if(const auto *block=ems_p3::limits(*o)) {v.blocker=outcome=block;return v;}
     }
     c.authorized=!i.cancelled;c.checks_ok=c.local_ok=c.owner_clear=true;
     c.native_baseline=baseline ||
@@ -127,15 +137,19 @@ inline DischargeRuntimeEvidence physical_discharge_evidence(
     v.measured_discharge_w=o->discharge_w;
     v.observed_at=std::min(o->sample_at_ms,o->phase_at_ms);
     const bool post=v.observed_at>i.last_raw;
-    const bool remote=c.mode==Mode::Remote && fresh_word(n,0,t) && i.activated_at;
-    v.wait_for_sample=o->valid_until_ms<=t+v.completion_ms;
+    // At the watchdog read a short but current window is sufficient. Any
+    // other denial at that step is a real veto, not a short-window wait.
+    v.wait_for_sample=!verifying && o->valid_until_ms<=t+v.completion_ms;
     if(phase==P::ZeroObservation || phase==P::Charge) {
-      if(!remote) {e.approved=false;v.wait_for_sample=false;return v;}
+      if(!remote) {
+        v.blocker="P3_MODE_NOT_CONFIRMED";e.approved=false;v.wait_for_sample=false;return v;
+      }
       const bool at_zero=near_zero(*w) && post && !p2.pending();
       v.zero_verified=at_zero;
       v.phase_report=o->phase_report;
       e.sink_dc_w=at_zero?ems_p3::sink(*o):0.;
       if(phase==P::Charge && !at_zero) {
+        v.blocker="P3_ZERO_NO_LONGER_VERIFIED";
         v.wait_for_sample=p2.pending() && near_zero(*w);
         e.approved=false;
       }
@@ -147,11 +161,13 @@ inline DischargeRuntimeEvidence physical_discharge_evidence(
         o->net_import_w>0 && o->pack1_current<=1 && o->pack2_current<=1 &&
         o->discharge_w<=500 && o->discharge_w>=-(o->pack1_voltage+o->pack2_voltage);
       v.continuation_ok=bounded && !i.cancelled;
+      if(!bounded) v.blocker="P3_POWER_OR_DIRECTION_LIMIT";
       v.effect_verified=bounded && post && !p2.pending() && ems_p3::measured_effect(*o,watts);
       outcome=!bounded?"P3_POWER_OR_DIRECTION_LIMIT":
         v.effect_verified?"P3_EFFECT_OBSERVED":"P3_WAIT_EFFECT";
     }
-    if(phase==P::Entry) outcome="P3_ENTRY_QUALIFIED";
+    if(phase==P::Entry) outcome=verifying?"P3_VERIFY_WATCHDOG":"P3_ENTRY_QUALIFIED";
+    if(i.cancelled) v.blocker="P3_OPERATOR_STOP";
     if(native_stage) {
       v.native_verified=c.native_baseline && i.native_at && !p2.pending();
       v.observed_at=i.native_at;

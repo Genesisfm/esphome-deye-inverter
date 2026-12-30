@@ -470,6 +470,8 @@ class Runtime final : public esphome::Component {
     reply(root,true,"STATUS");
 #ifdef EMS_M3B_FENCED_DRIVER
     root["p3_provider"]=candidate_ && candidate_->discharge_available();
+    if(candidate_ && candidate_->discharge_stop_reason())
+      root["p3_stop_reason"]=candidate_->discharge_stop_reason();
     root["p3_zero_observed"]=candidate_ && candidate_->discharge_zero_seen();
     root["p3_applied_w"]=candidate_?candidate_->discharge_applied():0;
     root["p3_measured_w"]=candidate_?candidate_->discharge_measured():0.;
@@ -869,7 +871,9 @@ class Runtime final : public esphome::Component {
     ems_m3b::DischargeRuntimeEvidence v{};
     auto &e=v.entry;
     e.context=local.context;e.bound=r;
-    e.context.mode=(phase==P::Locked || phase==P::Entry || phase==P::NativeObservation)?Mode::Native:Mode::Remote;
+    const bool verifying=phase==P::Entry && candidate_->discharge_activated_at();
+    e.context.mode=(phase==P::Locked || (phase==P::Entry && !verifying) ||
+                    phase==P::NativeObservation)?Mode::Native:Mode::Remote;
     e.context.policy_until=e.context.observations_until=r.finish_by_ms;
     e.approved=e.current=e.correlated=local.correlation_proven;
     e.sink_dc_w=600;e.dcl_a=e.native_discharge_cap_a=120;
@@ -878,6 +882,17 @@ class Runtime final : public esphome::Component {
     v.stop_authorized=e.correlated;v.stop_until=r.stop_by_ms;
     v.continuation_ok=e.correlated;
     const auto test=std::string_view(std::getenv("EMS_P3_DISCHARGE_CASE"));
+    // PTY only: force a short observation at both admission points, a
+    // missing P3 companion exactly at the wire, or a real post-mode veto.
+    if(verifying && test=="shortread")
+      e.context.observations_until=t+v.completion_ms-1;
+    if(verifying && test=="readgap" && !candidate_->host_handover_retire_count() &&
+       candidate_->host_entry_queued_not_sent()) {
+      e.current=false;v.wait_for_sample=true;v.blocker="P3_JK_P1_NOT_MATCHED";
+    }
+    if(verifying && test=="readlimit") {
+      e.current=false;v.blocker="P3_PACK_RESERVE";
+    }
     if(test=="preactivation") {
       // Inject loss only after the first native staging pair has drained.
       if(phase==P::Entry && candidate_->last_raw_read_at()) {
@@ -1106,8 +1121,6 @@ class Runtime final : public esphome::Component {
     const char *why=p2_readiness_reason(n,now,true);
     root["p3_dynamic_baseline"]=true;
     root["p3_total_net_budget"]=true;
-    if(candidate_ && candidate_->discharge_stop_reason())
-      root["p3_stop_reason"]=candidate_->discharge_stop_reason();
     root["p3_preflight_wait_supported"]=true;
     root["p3_ready"]=!why;
     root["p3_reason"]=p3_mode_ && p2_issued_?p3_outcome_:(why?why:"READY");

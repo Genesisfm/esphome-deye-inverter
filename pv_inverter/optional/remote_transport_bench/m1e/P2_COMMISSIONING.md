@@ -1,3 +1,25 @@
+# P3 — watchdog readback after confirmed mode-on (30 December 2026)
+
+Only the final FC03 1101 following matched 1100=1 is a read at zero.
+It can use an observation still current at dispatch, even if its remaining
+lifetime is shorter than the full response allowance. The ticket, policy,
+transport, current pack/phase checks and wire checks still apply. During
+the P2-first handover the receiver can wait for the missing companion with
+no transmission, within the original mode and trial windows. No stale
+sample grants a read. No new poll, retry after transmission or timer reset.
+
+Every write still requires its original authorization. A positive 1109
+requires fresh independent zero and total net demand after the watchdog
+read, with the original full reserve. Maximum request 500 W total DC,
+rounded down to 495 W when there is sufficient demand. The 300 s window,
+stop path and independent TOU confirmation are unchanged. No production grant.
+
+In the existing status/diagnostic export, inspect `activation_probe` for the
+matched 1100=1 read and the separate 1101 result. These are historical
+readbacks, never evidence of present mode, zero or discharge. For a stopped
+trial use the latched `p3_stop_reason`, even if later samples qualify.
+See [EMS #388](https://github.com/Genesisfm/ems/issues/388).
+
 # Field follow-up: independent stop and 1 A effect tolerance
 
 The 28 Dec EXPLICIT trial reached 1100=1 / 1101=60, but failed at 408368 ms with 2997 ms left in the entry ticket. The diagnostic BMS reading during this trial was -0.734/0 A (CAN 0 A), and Robert later showed -0.61/0 A. See [field record](https://github.com/Genesisfm/ems/issues/388#issuecomment-8166148348). The strict 0.5 A effect threshold and coupling of OFF to proof and entry ticket are removed. Admission thresholds and physical protection are unchanged.

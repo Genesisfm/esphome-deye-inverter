@@ -241,12 +241,13 @@ async def scenario(fd,zero=False,expiry=None,handover=None,power500=None,dischar
                 read(1110,800)
                 pair(1109,0)
                 pair(1100,1)
-                read(1101,10)
+                if discharge!="readlimit":
+                    read(1101,10)
                 if discharge=="delayed":
                     quiet(fd,.35)  # first zero still lacks fresh P1, no write
                 if discharge=="stop":
                     assert (await call("stop_discharge",payload))["accepted"]
-                else:
+                elif discharge!="readlimit":
                     pair(1109,33)
                 write(1100,0)
                 if discharge=="delayed":
@@ -259,8 +260,21 @@ async def scenario(fd,zero=False,expiry=None,handover=None,power500=None,dischar
                     break
                 await asyncio.sleep(.05)
             assert s["p3_native_observed"] and s["synthetic"],s
-            assert s["p3_effect_observed"] == (discharge not in ("loss","stop","preactivation")),s
-            assert s["p3_applied_w"]==(0 if discharge in ("stop","preactivation") else 495),s
+            no_output=discharge in ("stop","preactivation","readlimit")
+            assert s["p3_effect_observed"] == (not no_output and discharge!="loss"),s
+            assert s["p3_applied_w"]==(0 if no_output else 495),s
+            if discharge=="preactivation":
+                assert "activation_probe" not in s,s
+            else:
+                probe=s["activation_probe"]
+                assert probe["reg1100_raw"]==1,s
+                assert probe["watchdog_read_verified"]==(discharge!="readlimit"),s
+            if discharge=="readlimit":
+                assert s["p3_stop_reason"]=="P3_PACK_RESERVE" and not s["p3_zero_observed"],s
+            if discharge=="readgap":
+                assert s["host_handover_retire_count"]==1,s
+            if discharge in ("shortread","readgap"):
+                assert s["p3_zero_observed"] and s["p3_stop_reason"]=="P3_EFFECT_OBSERVED",s
             assert not (await call("submit_discharge",payload))["accepted"]
             assert not (await call("stop_discharge",payload))["accepted"]
             quiet(fd,.5)
