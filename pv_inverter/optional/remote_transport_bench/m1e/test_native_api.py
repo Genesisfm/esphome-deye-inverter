@@ -232,31 +232,35 @@ async def scenario(fd,zero=False,expiry=None,handover=None,power500=None,dischar
                 write(reg,value)
                 read(reg,value)
             pair(1101,10)
-            pair(1104,1)
-            read(1105,2)
-            read(1110,800)
-            pair(1109,0)
-            pair(1100,1)
-            read(1101,10)
-            if discharge=="delayed":
-                quiet(fd,.35)  # first zero still lacks fresh P1, no write
-            if discharge=="stop":
-                assert (await call("stop_discharge",payload))["accepted"]
+            if discharge=="preactivation":
+                # Staging evidence is lost before mode-on. Only FC03, no FC16.
+                read(1100,0)
             else:
-                pair(1109,33)
-            write(1100,0)
-            if discharge=="delayed":
-                read(1100,1)
-                quiet(fd,.5)
-            read(1100,0)
+                pair(1104,1)
+                read(1105,2)
+                read(1110,800)
+                pair(1109,0)
+                pair(1100,1)
+                read(1101,10)
+                if discharge=="delayed":
+                    quiet(fd,.35)  # first zero still lacks fresh P1, no write
+                if discharge=="stop":
+                    assert (await call("stop_discharge",payload))["accepted"]
+                else:
+                    pair(1109,33)
+                write(1100,0)
+                if discharge=="delayed":
+                    read(1100,1)
+                    quiet(fd,.5)
+                read(1100,0)
             for _ in range(50):
                 s=await call("discharge_status")
                 if s["p3_native_observed"]:
                     break
                 await asyncio.sleep(.05)
             assert s["p3_native_observed"] and s["synthetic"],s
-            assert s["p3_effect_observed"] == (discharge not in ("loss","stop")),s
-            assert s["p3_applied_w"]==(0 if discharge=="stop" else 495),s
+            assert s["p3_effect_observed"] == (discharge not in ("loss","stop","preactivation")),s
+            assert s["p3_applied_w"]==(0 if discharge in ("stop","preactivation") else 495),s
             assert not (await call("submit_discharge",payload))["accepted"]
             assert not (await call("stop_discharge",payload))["accepted"]
             quiet(fd,.5)

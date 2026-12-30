@@ -242,12 +242,12 @@ class StableBaseline {
       const auto &h=history_[j];
       const auto &v=w.frame.rows[i];
       // Distinct independently reported samples, not repeated HA snapshots.
-      // Two reports within the existing 30 s age ceiling and <=2 A variation
-      // per pack; this is a test repeatability criterion, not a safety cap.
+      // Two reports within the existing 30 s age ceiling. Only P2 requires
+      // <=2 A variation; native TOU demand may change before P3 starts.
       if (!h.latest.valid || !h.previous.valid || v.reported!=h.latest.reported ||
           v.value!=h.latest.value || h.previous.reported>=h.latest.reported ||
           w.age_s[i]<0 || w.age_s[i]+double(h.latest.reported-h.previous.reported)>=30 ||
-          std::abs(h.latest.value-h.previous.value)>2) return false;
+          (!discharge && std::abs(h.latest.value-h.previous.value)>2)) return false;
     }
     return true;
   }

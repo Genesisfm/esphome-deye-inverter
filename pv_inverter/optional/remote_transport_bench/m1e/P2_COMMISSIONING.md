@@ -357,7 +357,7 @@ nonzero behavior and actual reserve enforcement are still unproven.
 ### P3 admission and maintenance — 29 December 2026
 
 P2 retains its own 15 A/pack and 10 A/phase commissioning checks. For P3
-only, keep two distinct stable reports, reject charging above +0.5 A per
+only, require two distinct fresh reports without a fixed current delta, reject charging above +0.5 A per
 pack and compare summed discharging currents without cancellation to the
 lowest of DCL, 109 and the 120 A installation ceiling. All hard pack,
 reserve, relay, P1 and owner checks still apply.
@@ -369,7 +369,7 @@ abs(output W)/output V). Require <=22 A on each. Check the displayed
 output readings and wiring against the installation before using the
 supervised trial. This snapshot cannot bound changing loads, prove phase
 allocation of a new setpoint, or substitute for independent protection.
-No new Modbus poll. Confirm that sensors represent the
+No new periodic Modbus poll. If entry is cancelled before any activation write is sent, retire the staging sequence and verify native mode with a read-only 1100=0 check. Missing observations may wait only inside the original entry deadline before activation; no new entry frame is sent without evidence. Confirm that sensors represent the
 inverter branch and that the observed AC transfer is plausible.
 
 At zero use total net P1 demand (the smaller of total import and sum

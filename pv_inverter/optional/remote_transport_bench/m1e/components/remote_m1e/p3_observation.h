@@ -79,8 +79,8 @@ inline const char *baseline(const ems_p2::NativeInputs &n,const ems_p2::Receiver
   if(const auto *why=start_limits(n,w.frame,t)) return why;
   if(const auto *next=p2.pending_veto()) {
     if(const auto *why=start_limits(n,*next,t)) return why;
-    for(size_t k:{size_t(0),size_t(12)})
-      if(std::abs(next->rows[k].value-w.frame.rows[k].value)>2) return "P3_BASELINE_CHANGED";
+    // Native demand may change while staging. Both frames must meet the
+    // real limits; the pending frame cannot extend this grant.
   }
   if(stable && !p2.stable_discharge(w)) return "P3_NEEDS_TWO_STABLE_REPORTS";
   w.valid_until_ms=std::min(w.valid_until_ms,transfer(n,w.frame,t).until);

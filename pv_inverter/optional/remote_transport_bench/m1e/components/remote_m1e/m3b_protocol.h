@@ -320,6 +320,13 @@ class Sequence {
     add({1101,p.watchdog,true,false}); read(1101,p.watchdog,true);
     plan_=p; return true;
   }
+  // Caller must prove no mode-on write was sent and the bus is drained.
+  // Retire the staging plan; verify native mode using one read, no write.
+  bool abort_discharge_before_activation() {
+    if(!discharge_candidate_ || phase_!=Phase::Entry || !next() ||
+       (next()->reg==1100 && !next()->write) || next()->countdown) return false;
+    reset(Phase::Exit);read(1100,0);return true;
+  }
   bool exit() {
     // Caller must independently authorize the exit contract and have a clean,
     // idle bus. Never insert an exit behind an ambiguous in-flight frame.
