@@ -222,6 +222,24 @@ int main() {
   auto gap=physical_discharge_evidence(q,stale_i,stale_n,jk,power,why);
   assert(!gap.entry.current && gap.wait_for_sample);
   assert(std::string(jk.poll(n.wall+1,i.now+1000))=="ACCEPTED_AFTER_CLOCK_CATCHUP");
+  // Real provider, after remote mode-on read and before watchdog FC03.
+  // P2 can arrive before P3. A missing companion can never authorize a
+  // frame. A stale mode or an alarm still requires the existing stop.
+  {
+    auto probe=i;auto hw=n;
+    probe.activated_at=21000;probe.now=22000;probe.last_raw=21000;
+    hw.wall+=2;hw.remote[0]=1;hw.remote[1]=21001;hw.remote[2]=102;
+    auto readback=[&](){return physical_discharge_evidence(q,probe,hw,jk,power,why);};
+    auto transit=readback();
+    assert(transit.wait_for_sample && !transit.entry.current && transit.stop_authorized);
+    assert(std::string(transit.blocker)=="P3_JK_P1_NOT_MATCHED");
+    hw.relay=0;auto veto=readback();
+    assert(!veto.wait_for_sample && veto.stop_authorized && std::string(veto.blocker)=="RELAY_NOT_READY");
+    hw.relay=5;probe.cancelled=true;
+    assert(!readback().wait_for_sample);probe.cancelled=false;
+    probe.now=51000;auto expired=readback();
+    assert(!expired.wait_for_sample && std::string(expired.blocker)=="P3_MODE_NOT_CONFIRMED");
+  }
   i.phase=Phase::ZeroObservation;i.activated_at=26000;i.last_raw=28000;
   n.remote[0]=1;n.remote[1]=26001;n.remote[2]=102;n.bus[0]=103;
   packet(30000,'3',-.25,550);

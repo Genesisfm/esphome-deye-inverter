@@ -135,13 +135,41 @@ int main() {
     ack(physical,1105,2,false);ack(physical,1110,800,false);
     pair(physical,1109,0);ack(physical,1100,1,true);
     assert(!physical.abort_discharge_before_activation());
-    ack(physical,1100,1,false);ack(physical,1101,60,false,true);
+    assert(!physical.discharge_watchdog_read());
+    ack(physical,1100,1,false);
+    assert(physical.discharge_watchdog_read());
+    // Replay the short tail seen between 1109=0 and the exit read. At
+    // +30.096 s a horizon of +31.047 s cannot cover a 3 s write.
+    auto tail=e;tail.context.observations_until=q.started_ms+31047;
+    const auto at=q.started_ms+30096;
+    assert(!physical.discharge_entry_allowed(tail,at,3000)); // still native
+    tail.context.mode=Mode::Remote;
+    assert(!tail.admission(q,at,3000) && !tail.candidate(q,at,3000));
+    assert(physical.discharge_entry_allowed(tail,at,3000));
+    assert(physical.discharge_entry_allowed(tail,tail.context.observations_until-1,3000));
+    assert(!physical.discharge_entry_allowed(tail,tail.context.observations_until,3000));
+    auto denied=tail;denied.context.observations_until=90000;
+    assert(!physical.discharge_entry_allowed(denied,87000,3000)); // ticket
+    denied=tail;denied.context.policy_until=at+3000;
+    assert(!physical.discharge_entry_allowed(denied,at,3000));
+    denied=tail;denied.pack1_soc=30;assert(!physical.discharge_entry_allowed(denied,at,3000));
+    denied=tail;denied.dcl_a=7;assert(!physical.discharge_entry_allowed(denied,at,3000));
+    denied=tail;denied.approved=false;assert(!physical.discharge_entry_allowed(denied,at,3000));
+    denied=tail;denied.correlated=false;assert(!physical.discharge_entry_allowed(denied,at,3000));
+    denied=tail;denied.bound.identity.ticket.boot++;
+    assert(!physical.discharge_entry_allowed(denied,at,3000));
+    ack(physical,1101,60,false,true);
+    assert(!physical.discharge_watchdog_read());
+    tail.sink_dc_w=1400;
+    assert(!physical.discharge_entry_allowed(tail,at,3000));
+    assert(!physical.select_discharge(tail,at,3000)); // no carry-over to power
     e.context.mode=Mode::Remote;
     assert(!physical.select_discharge(e,2100,3000));
     assert(!physical.next());
     e.sink_dc_w=221;
     assert(physical.select_discharge(e,2200,3000));
     assert(physical.discharge_watts()==210);
+    assert(!physical.discharge_entry_allowed(tail,at,3000));
     e.sink_dc_w=205;
     assert(!physical.discharge_entry_allowed(e,2300,3000));
     assert(physical.exit());pair(physical,1100,0);

@@ -113,10 +113,25 @@ struct DischargeEvidence {
   }
   std::optional<DischargeCandidate> candidate(const DischargeRequest &r,
                                                uint64_t now,uint64_t completion) const {
+    if(now>=context.observations_until || completion>=context.observations_until-now) return {};
+    return checked_limit(r,now,completion,sink_dc_w);
+  }
+  // The final FC03 after confirmed activation cannot set power. Keep the
+  // current sample and every limit, but reserve the full response time
+  // against the ticket and policy, not against a future measurement.
+  bool watchdog_read_allowed(const DischargeRequest &r,uint64_t now,uint64_t completion,
+                             uint16_t staged) const {
+    if(context.mode!=ems_remote_fixture::Mode::Remote) return false;
+    const auto upper=checked_limit(r,now,completion,
+      defer_sink_until_zero?r.requested_discharge_mw/1000.0:sink_dc_w);
+    return upper && upper->magnitude>=staged;
+  }
+ private:
+  std::optional<DischargeCandidate> checked_limit(const DischargeRequest &r,
+      uint64_t now,uint64_t completion,double budget) const {
     if(!approved || !correlated || !current || !bound.matches(r) ||
        !(context.scope==r.identity.ticket.scope) || !context.fresh(now) ||
        !context.transport_drained || !r.entry_fits(now,completion) ||
-       completion>=context.observations_until-now ||
        completion>=context.policy_until-now ||
        watchdog<10 || watchdog>18000 ||
        uint64_t(watchdog)*1000>=r.finish_by_ms-r.stop_by_ms ||
@@ -124,7 +139,7 @@ struct DischargeEvidence {
        uint32_t(unchanged_soc_raw)*100!=r.target_soc_milli_pct ||
        !std::isfinite(pack1_soc) || !std::isfinite(pack2_soc) ||
        pack1_soc>100 || pack2_soc>100 || voltage_floor_v<16 || voltage_floor_v>70) return {};
-    return encode_discharge_candidate(r.requested_discharge_mw/1000.0,sink_dc_w,dcl_a,
+    return encode_discharge_candidate(r.requested_discharge_mw/1000.0,budget,dcl_a,
       native_discharge_cap_a,voltage_floor_v,std::min(pack1_soc,pack2_soc),reserve_soc);
   }
 };
@@ -243,6 +258,11 @@ class Sequence {
     if(!d || !begin_discharge_candidate(*d,e.watchdog,e.unchanged_soc_raw)) return false;
     discharge_request_=r;return true;
   }
+  bool discharge_watchdog_read() const {
+    const auto *op=next();
+    return discharge_candidate_ && discharge_request_ && phase_==Phase::Entry &&
+           op && !op->write && op->reg==1101 && op->countdown;
+  }
   // Same immutable envelope and current local admission must still qualify
   // before every new entry/nonzero frame. A reduced budget cannot enlarge the
   // setpoint or silently continue an over-budget candidate.
@@ -250,6 +270,10 @@ class Sequence {
     if(!discharge_request_ || !discharge_candidate_ ||
        (phase_!=Phase::Entry && phase_!=Phase::Charge && phase_!=Phase::ZeroObservation &&
         phase_!=Phase::EffectObservation)) return false;
+    // This step can only follow the matching FC03 1100=1. The very next
+    // phase requalifies zero and the full write reserve independently.
+    if(discharge_watchdog_read())
+      return e.watchdog_read_allowed(*discharge_request_,now,completion,plan_.magnitude);
     auto d=(phase_==Phase::Entry || phase_==Phase::ZeroObservation)
       ? e.admission(*discharge_request_,now,completion)
       : e.candidate(*discharge_request_,now,completion);
