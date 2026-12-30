@@ -27,6 +27,8 @@ Installation & Presentation: https://youtu.be/iJjsA_MzmnE [PL]
 
 ## 📚 Documentation
 
+- **[Native TOU for the EMS ESP32-S3](pv_inverter/optional/EMS_NATIVE.md)** — installation-specific profile, upgrade and guarded maintenance.
+
 - **[Supported Devices](docs/SUPPORTED_DEVICES.md)**: List of supported inverters and specific configurations.
 - **[Features & Capabilities](docs/FEATURES.md)**: Detailed overview of features, safety mechanisms, and monitoring capabilities.
 - **[Installation Guide](docs/INSTALLATION.md)**: Hardware requirements, wiring diagrams, and step-by-step installation instructions.

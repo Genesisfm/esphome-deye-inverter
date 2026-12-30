@@ -1,30 +1,18 @@
 # Sanitized compile fixture based on Robert's shared ESPHome configuration.
 # Not an installation file. No real credentials, upload or live device.
 substitutions:
-  name: "deye-remote-api-compile-ci"
+  name: "deye-native-ems-ci"
   friendly_name: "Deye Monitor CI"
   wifi_ssid: "CI-not-a-real-network"
   wifi_password: "ci-only-password"
   api_key: "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=" # public fixture, never use on hardware
-  ota_password: "ci-only-ota-password"
   fallback_password: "ci-only-fallback"
   modbus_inverter_address: "0x01"
   safe_mode_delay: 600s
   enable_sync_time: false
 
 packages:
-  hybrid: !include ../../pv_inverter/deye_hybrid_3p_lv.yaml
-  watchdog: !include ../../pv_inverter/optional/ems_watchdog.yaml
-  readback: !include ../../pv_inverter/optional/ems_fallback_readback.yaml
-  shadow: !include ../../pv_inverter/optional/ems_local_fallback_shadow.yaml
-  timing: !include ../../pv_inverter/optional/ems_modbus_timing_monitor.yaml
-  remote_api: !include ../../pv_inverter/optional/ems_remote_mode_api.yaml
-
-ota:
-  - id: !extend ota_esphome
-    password: ${ota_password}
-    encryption:
-      allow_plaintext_upload: true
+  ems: !include ../../pv_inverter/deye_hybrid_3p_lv_ems.yaml
 
 esp32:
   variant: esp32s3
@@ -37,13 +25,8 @@ uart:
 modbus:
   flow_control_pin: GPIO21
 
-api:
-  reboot_timeout: 0s
-  on_client_disconnected: !remove
-
 wifi:
   power_save_mode: none
-  reboot_timeout: 0s
   fast_connect: false
 
 text_sensor:
@@ -60,11 +43,3 @@ number:
 
 logger:
   level: INFO
-
-# Local source in isolated compile; no new readers, no actuators.
-external_components:
-  - source:
-      type: local
-      path: ../../pv_inverter/optional/remote_transport_bench/m1e/components
-    components: [remote_m1e]
-

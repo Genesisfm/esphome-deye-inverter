@@ -1,4 +1,0 @@
-# Compile the actual supervised deployment package, with no upload.
-packages:
-  base: !include deye_remote_candidate_compile.yaml
-  p2_supervised: !include ../../pv_inverter/optional/ems_p2_supervised_zero.yaml

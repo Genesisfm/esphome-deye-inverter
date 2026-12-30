@@ -27,7 +27,7 @@ modbus_monitor:
             s[5] = 1;
             s[6] = millis_64();
             s[7] = request[0];
-            // Last non-read TX. Veto a concurrent write during P2 maintenance.
+            // Last non-read TX. Veto a concurrent write during maintenance.
             if (request[0] != 3 && request[0] != 4) s[21] = s[0];
     on_response:
       then:
