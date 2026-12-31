@@ -48,6 +48,11 @@ class Driver {
     if (owner_.empty()) owner_=owner;
     seq_=seq; request_stop(); return true;
   }
+  bool observe_native(const std::string &owner,int seq) {
+    if(owner_!=owner || seq<=seq_ || busy() || state_!="NATIVE" || mode_!=0) return false;
+    seq_=seq; stopping_=true; stop_started_=true; state_="STOPPING";
+    queue_.push_back({1100,0,1,false,true}); return true;
+  }
   bool release(const std::string &owner,int seq) {
     if(owner_!=owner || seq<=seq_ || busy() || state_!="NATIVE" || mode_!=0) return false;
     owner_.clear(); seq_=seq; wanted_=confirmed_=0; fault_=false; state_="IDLE"; return true;

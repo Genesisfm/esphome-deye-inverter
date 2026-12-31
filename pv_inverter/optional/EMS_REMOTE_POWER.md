@@ -31,15 +31,15 @@ late frames. A receiver boot change never replays a command.
 
 For the future paired installation: keep the current native bundle and
 local device parameters. Add optional/ems_remote_power.yaml to that same
-package file list; copy ems_remote_power.h from the identical reviewed
-commit alongside the local YAML, and add it to esphome.includes. Do not add
+package file list; point external_components at the same reviewed repository/commit,
+path components, and select ems_remote_power only. Do not add
 a second hub or old remote_m1e. Keep ems_remote_power_qualified false.
-The CI fixture compiles this exact pairing with a local header. Keep the
+The CI fixture compiles this exact pairing with the local external component. Keep the
 old working EMS/firmware together until verified native and no pending owner;
 save both configurations. No firmware update is a stop or rollback proof.
 
 Actions: ems_remote_power_status (RAM-only), ems_remote_power_command (typed
-SET/STOP/RELEASE, boot, owner, monotonic sequence, signed word). Status and
+SET/STOP/OBSERVE/RELEASE, boot, owner, monotonic sequence, signed word). Status and
 receipt are distinct from raw verification and physical measurements.
 The EMS must separately confirm native operation and physical context
 before releasing its durable owner. No API credentials or installation

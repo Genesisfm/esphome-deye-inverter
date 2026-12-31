@@ -1,5 +1,7 @@
 # Normal production Remote transport, added to the existing native bundle.
 # Separate reviewed qualification is required; stock Modbus, no new bus.
+ems_remote_power: {}
+
 substitutions:
   ems_remote_power_qualified: "false"
 
@@ -99,6 +101,7 @@ api:
                 if (k=="SET") accepted=d.submit(o,sequence,word,millis_64(),true,
                     id(ems_power_local_ok) && id(ems_power_local_ok)(word));
                 else if (k=="STOP") accepted=d.stop(o,sequence);
+                else if (k=="OBSERVE") accepted=d.observe_native(o,sequence);
                 else if (k=="RELEASE") accepted=d.release(o,sequence);
               }
               root["accepted"]=accepted;
