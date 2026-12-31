@@ -2,6 +2,7 @@
 #include <cassert>
 #include <vector>
 #include <map>
+#include <iostream>
 using namespace ems_remote_power;
 struct Bus {
   std::map<int,uint16_t> regs{{1100,0},{1101,65535},{1104,0},{1105,2},{1109,123}};
@@ -66,6 +67,32 @@ int main(){
   Driver external; Bus foreign; foreign.regs[1100]=1;
   assert(external.submit("new",1,100,50000,true,true));foreign.drain(external,50000);
   assert(external.state()=="UNCERTAIN" && foreign.writes.empty());
+  // Common functional scenario, fresh actual simulated RTU frames:
+  // entry, 100 steady cycles, next quarter, two target increases,
+  // reversal, discharge change, hold, watchdog refresh, stop and resume.
+  Driver trace; Bus wire;
+  int seq=1; uint64_t time=100;
+  auto apply=[&](int w) {
+    auto from=wire.writes.size();
+    assert(trace.submit("trace",seq++,w,time,true,true));
+    wire.drain(trace,time++);
+    return wire.writes.size()-from;
+  };
+  auto entry=apply(-100); assert(entry==5);
+  for(int n=0;n<100;n++) assert(apply(-100)==0);
+  assert(apply(-100)==0); // adjacent quarter, no extra activation
+  assert(apply(-200)==1); assert(apply(-150)==1);
+  assert(apply(100)==2); assert(apply(200)==1);
+  assert(apply(0)==1);
+  time=30200; assert(apply(0)==1);
+  assert(trace.last_sent_reg()==1101 && trace.last_sent_value()==60);
+  auto before=wire.writes.size();
+  assert(trace.stop("trace",seq++)); wire.drain(trace,time++);
+  assert(wire.writes.size()-before==1 && trace.last_sent_reg()==1100);
+  assert(trace.release("trace",seq++));
+  auto resumed=apply(-100); assert(resumed==2);
+  assert(trace.reg_attempt(0)==trace.reg_ack(0));
+  std::cout<<"Remote wire trace: entry="<<entry<<" steady100=0 adjacent=0 charge_delta=2 reversal=2 discharge_delta=1 hold=1 watchdog=1 stop=1 resume="<<resumed<<" total="<<wire.writes.size()<<"\\n";
   Driver uncertainty; assert(uncertainty.stop("durable",1));
   assert(uncertainty.begin()); uncertainty.failed();
   assert(uncertainty.state()=="UNCERTAIN" && !uncertainty.release("durable",2));

@@ -81,9 +81,14 @@ class Driver {
   void sent() {
     if(inflight_ && current_.write) {
       int i=reg_index(current_.reg); if(i>=0) ++attempts_[i];
+      last_sent_reg_=current_.reg; last_sent_value_=current_.value;
       if(current_.reg==1100 && current_.value==1) activation_may_have_sent_=true;
     }
   }
+  uint16_t last_sent_reg()const{return last_sent_reg_;}
+  uint16_t last_sent_value()const{return last_sent_value_;}
+  uint64_t watchdog_at()const{return watchdog_at_;}
+  uint64_t lease_at()const{return lease_at_;}
   uint64_t reg_attempt(size_t i)const{return attempts_.at(i);}
   uint64_t reg_ack(size_t i)const{return acks_.at(i);}
   void written(uint64_t now) {
@@ -183,7 +188,7 @@ class Driver {
   bool inflight_{},stopping_{},stop_started_{},fault_{},activation_may_have_sent_{};
   std::string owner_,state_{"IDLE"};
   int seq_{},wanted_{},confirmed_{};
-  uint16_t mode_{65535};
+  uint16_t mode_{65535},last_sent_reg_{},last_sent_value_{};
   uint64_t lease_at_{},watchdog_at_{},mode_at_{},ack_writes_{},uncertain_writes_{},verified_reads_{};
 };
 } // namespace ems_remote_power

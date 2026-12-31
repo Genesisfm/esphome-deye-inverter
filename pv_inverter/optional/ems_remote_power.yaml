@@ -80,6 +80,10 @@ api:
               root["ack_writes"]=std::to_string(d.writes());
               root["uncertain_writes"]=std::to_string(d.uncertain_writes());
               root["verified_reads"]=std::to_string(d.verified_reads());
+              root["last_sent_register"]=d.last_sent_reg();
+              root["last_sent_raw_value"]=d.last_sent_value();
+              root["remote_watchdog_age_ms"]=d.watchdog_at()?int64_t(millis_64()-d.watchdog_at()):-1;
+              root["controller_lease_age_ms"]=d.lease_at()?int64_t(millis_64()-d.lease_at()):-1;
               auto attempts=root["register_attempts"].to<JsonObject>();
               auto acks=root["register_acks"].to<JsonObject>();
               const char *names[]={"1100","1101","1104","1105","1109"};

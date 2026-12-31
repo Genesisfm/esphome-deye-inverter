@@ -44,3 +44,80 @@ receipt are distinct from raw verification and physical measurements.
 The EMS must separately confirm native operation and physical context
 before releasing its durable owner. No API credentials or installation
 permissions are introduced. Restrict HA and ESPHome access.
+
+## B.1 installation template (remote deliberately disabled)
+
+This is the full template based on the checked-in sanitized compile profile
+and existing native bundle, not a byte-for-byte export of the local device.
+Use the reviewed merged ESP SHA in both places. Preserve the existing
+device name, secrets, extra local packages and settings; the secret names
+below are illustrative bindings to the existing values, not new credentials.
+Never use the public CI credentials. Compile the actual resolved YAML first.
+
+```yaml
+substitutions:
+  name: !secret deye_node_name
+  friendly_name: "Deye Monitor"
+  wifi_ssid: !secret wifi_ssid
+  wifi_password: !secret wifi_password
+  api_key: !secret deye_api_key
+  fallback_password: !secret deye_fallback_password
+  modbus_inverter_address: "0x01"
+  safe_mode_delay: 600s
+  enable_sync_time: false
+  ems_remote_power_qualified: "false"
+
+packages:
+  deye:
+    url: https://github.com/Genesisfm/esphome-deye-inverter
+    ref: "<reviewed-merged-ESP-SHA>"
+    files:
+      - pv_inverter/deye_hybrid_3p_lv_ems.yaml
+      - pv_inverter/optional/ems_remote_power.yaml
+
+external_components:
+  - source:
+      type: git
+      url: https://github.com/Genesisfm/esphome-deye-inverter
+      ref: "<reviewed-merged-ESP-SHA>"
+      path: components
+    components: [ems_remote_power]
+
+esp32:
+  variant: esp32s3
+  framework:
+    type: esp-idf
+
+uart:
+  tx_pin: GPIO17
+  rx_pin: GPIO18
+modbus:
+  flow_control_pin: GPIO21
+
+wifi:
+  power_save_mode: none
+  fast_connect: false
+
+text_sensor:
+  - platform: debug
+    reset_reason:
+      name: "ESP Reset Reason"
+      entity_category: diagnostic
+
+number:
+  - id: !extend maximum_battery_charge_current
+    min_value: 0
+    max_value: 120
+    step: 1
+
+logger:
+  level: INFO
+```
+
+Check the actual board, bus pins, caps, entity names, device credentials and
+unrelated local settings against the working configuration; do not assume the
+fixture values are current settings. Keep the existing safety heartbeat and
+native maintenance/readback/diagnostic contracts. Remove obsolete P2/P3 HA
+trial entities only after confirmed native recovery. The status action now
+also exposes last transmitted register/value, watchdog and lease ages,
+without any new Modbus request. No firmware upload by B.1.
