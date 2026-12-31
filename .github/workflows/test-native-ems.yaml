@@ -8,6 +8,7 @@ on:
       - "pv_inverter/deye_hybrid_3p_lv*.yaml"
       - "pv_inverter/optional/ems_*"
       - "pv_inverter/optional/test_ems_*"
+      - "components/ems_remote_power/**"
       - "pv_inverter/packages/deye_hybrid_3p/**"
       - "pv_inverter/packages/init.yaml"
       - "pv_inverter/shared/**"
@@ -29,6 +30,8 @@ jobs:
         run: |
           python3 pv_inverter/optional/test_ems_local_fallback.py
           python3 pv_inverter/optional/test_ems_native_maintenance.py
+          g++ -std=c++17 -Wall -Wextra -Werror -I components/ems_remote_power pv_inverter/optional/test_ems_remote_power.cpp -o /tmp/ems-remote-power
+          /tmp/ems-remote-power
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'

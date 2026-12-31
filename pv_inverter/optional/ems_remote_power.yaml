@@ -1,0 +1,178 @@
+# Normal production Remote transport, added to the existing native bundle.
+# Separate reviewed qualification is required; stock Modbus, no new bus.
+ems_remote_power: {}
+
+substitutions:
+  ems_remote_power_qualified: "false"
+
+globals:
+  - id: ems_power_driver
+    type: 'ems_remote_power::Driver'
+    restore_value: false
+  - id: ems_power_voltage_seen
+    type: bool
+    restore_value: false
+  - id: ems_power_voltage_at
+    type: uint32_t
+    restore_value: false
+  - id: ems_power_local_ok
+    type: 'std::function<bool(int)>'
+    restore_value: false
+
+esphome:
+  on_boot:
+    - priority: 600
+      then:
+        - lambda: |-
+            id(ems_power_local_ok) = [](int word) {
+              const uint32_t now=millis();
+              if (!id(ems_watchdog_token_seen) || id(ems_watchdog_count)<2 ||
+                  uint32_t(now-id(ems_watchdog_last_ms))>=15000U ||
+                  !id(ems_watchdog_ccl_seen) || !id(ems_watchdog_dcl_seen) ||
+                  uint32_t(now-id(ems_watchdog_ccl_ms))>=30000U ||
+                  uint32_t(now-id(ems_watchdog_dcl_ms))>=30000U ||
+                  !id(ems_power_voltage_seen) || uint32_t(now-id(ems_power_voltage_at))>=30000U ||
+                  !id(ems_fb_started) || id(ems_fb_mask) || id(ems_fb_seen)!=15U ||
+                  !(id(ems_fb_relay_word)&4U) ||
+                  uint32_t(now-id(ems_fb_ms108))>=30000U ||
+                  uint32_t(now-id(ems_fb_ms109))>=30000U ||
+                  uint32_t(now-id(ems_fb_ms128))>=30000U ||
+                  uint32_t(now-id(ems_fb_ms552))>=30000U) return false;
+              const float v=id(battery_voltage).state;
+              const float c=id(ems_watchdog_bms_reg212).state;
+              const float d=id(ems_watchdog_bms_reg213).state;
+              const float r108=id(ems_readback_reg108).state;
+              const float r109=id(ems_readback_reg109).state;
+              const float r128=id(ems_readback_reg128).state;
+              for (float x : {c,d,r108,r109,r128}) if (!std::isfinite(x)||x<0) return false;
+              if (!std::isfinite(v)||v<16||v>70) return false;
+              const float limit=word<0 ? std::min({c,r108,r128}) : std::min(d,r109);
+              return std::abs(word)*15.0f <= v*limit;
+            };
+
+sensor:
+  - id: !extend battery_voltage
+    on_raw_value:
+      then:
+        - lambda: |-
+            id(ems_power_voltage_seen)=std::isfinite(x);
+            id(ems_power_voltage_at)=millis();
+
+api:
+  actions:
+    - action: ems_remote_power_status
+      supports_response: only
+      then:
+        - api.respond:
+            data: !lambda |-
+              const auto &d=id(ems_power_driver);
+              root["contract"]=ems_remote_power::CONTRACT;
+              root["qualified"]=bool(${ems_remote_power_qualified});
+              root["boot"]=std::to_string(id(ems_native_boot));
+              root["owner"]=d.owner();
+              root["sequence"]=d.sequence();
+              root["state"]=d.state();
+              root["busy"]=d.busy();
+              root["mode"]=d.mode();
+              root["mode_age_ms"]=d.mode_at()?int64_t(millis_64()-d.mode_at()):-1;
+              root["wanted_word"]=d.wanted();
+              root["confirmed_word"]=d.confirmed();
+              root["ack_writes"]=std::to_string(d.writes());
+              root["uncertain_writes"]=std::to_string(d.uncertain_writes());
+              root["verified_reads"]=std::to_string(d.verified_reads());
+              root["last_sent_register"]=d.last_sent_reg();
+              root["last_sent_raw_value"]=d.last_sent_value();
+              root["remote_watchdog_age_ms"]=d.watchdog_at()?int64_t(millis_64()-d.watchdog_at()):-1;
+              root["controller_lease_age_ms"]=d.lease_at()?int64_t(millis_64()-d.lease_at()):-1;
+              auto attempts=root["register_attempts"].to<JsonObject>();
+              auto acks=root["register_acks"].to<JsonObject>();
+              const char *names[]={"1100","1101","1104","1105","1109"};
+              for(size_t i=0;i<5;++i) {attempts[names[i]]=std::to_string(d.reg_attempt(i)); acks[names[i]]=std::to_string(d.reg_ack(i));}
+              root["local_ok"]=id(ems_power_local_ok) && id(ems_power_local_ok)(d.wanted());
+    - action: ems_remote_power_command
+      supports_response: only
+      variables:
+        expected_boot: string
+        owner: string
+        sequence: int
+        operation: string
+        word: int
+      then:
+        - api.respond:
+            data: !lambda |-
+              auto &d=id(ems_power_driver);
+              const std::string o(owner.c_str(),owner.size());
+              const std::string k(operation.c_str(),operation.size());
+              bool accepted=false;
+              if (id(ems_native_boot) && std::string(expected_boot.c_str(),expected_boot.size())==std::to_string(id(ems_native_boot)) &&
+                  bool(${ems_remote_power_qualified})) {
+                if (k=="SET") accepted=d.submit(o,sequence,word,millis_64(),true,
+                    id(ems_power_local_ok) && id(ems_power_local_ok)(word));
+                else if (k=="STOP") accepted=d.stop(o,sequence);
+                else if (k=="OBSERVE") accepted=d.observe_native(o,sequence);
+                else if (k=="RELEASE") accepted=d.release(o,sequence);
+              }
+              root["accepted"]=accepted;
+              root["sequence"]=d.sequence();
+              root["state"]=d.state();
+              root["boot"]=std::to_string(id(ems_native_boot));
+
+# Service pending stock Modbus operations; no background economic decisions.
+# Local loss of the existing heartbeat/source bounds or the admitted
+# controller-cycle lease stops the same receiver, without HA cooperation.
+interval:
+  - interval: 100ms
+    then:
+      - lambda: |-
+          auto &d=id(ems_power_driver);
+          const bool ok=bool(${ems_remote_power_qualified}) && id(ems_power_local_ok) &&
+              id(ems_power_local_ok)(d.wanted()) && id(ems_power_local_ok)(d.confirmed());
+          d.supervise(millis_64(),ok);
+      - if:
+          condition:
+            lambda: |-
+              auto &d=id(ems_power_driver);
+              const auto &bus=id(ems_modbus_timing_stats);
+              return d.ready() && !bus[5] && id(${ems_monitor_hub}).tx_buffer_empty() &&
+                     !id(${ems_monitor_hub}).tx_blocked() && d.begin();
+          then:
+            - if:
+                condition:
+                  lambda: return id(ems_power_driver).op().write;
+                then:
+                  - modbus_client.write_multiple_registers:
+                      modbus_id: ${ems_monitor_hub}
+                      address: ${ems_monitor_slave}
+                      start_address: !lambda return id(ems_power_driver).op().reg;
+                      values: !lambda return std::vector<uint16_t>{id(ems_power_driver).op().value};
+                      on_sent:
+                        - lambda: id(ems_power_driver).sent();
+                      on_response:
+                        - lambda: id(ems_power_driver).written(millis_64());
+                      on_error:
+                        - lambda: id(ems_power_driver).failed();
+                      on_custom_response:
+                        - lambda: id(ems_power_driver).failed();
+                      on_not_sent:
+                        - lambda: id(ems_power_driver).failed();
+                      on_no_response: !lambda |-
+                        id(ems_power_driver).failed();
+                        return false;
+                else:
+                  - modbus_client.read_holding_registers:
+                      modbus_id: ${ems_monitor_hub}
+                      address: ${ems_monitor_slave}
+                      start_address: !lambda return id(ems_power_driver).op().reg;
+                      count: !lambda return id(ems_power_driver).op().count;
+                      continuous: false
+                      on_response:
+                        - lambda: id(ems_power_driver).read(values,millis_64());
+                      on_error:
+                        - lambda: id(ems_power_driver).failed();
+                      on_custom_response:
+                        - lambda: id(ems_power_driver).failed();
+                      on_not_sent:
+                        - lambda: id(ems_power_driver).failed();
+                      on_no_response: !lambda |-
+                        id(ems_power_driver).failed();
+                        return false;
