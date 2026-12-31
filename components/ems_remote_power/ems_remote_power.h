@@ -89,6 +89,7 @@ class Driver {
   void written(uint64_t now) {
     if (!inflight_ || !current_.write) { failed(); return; }
     ++ack_writes_; int i=reg_index(current_.reg); if(i>=0) ++acks_[i];
+    if(current_.reg==1100 && current_.value==1) activation_may_have_sent_=true;
     if (current_.reg==1101) watchdog_at_=now;
     inflight_=false;
     if (stopping_ && !stop_started_) { start_stop(); return; }
