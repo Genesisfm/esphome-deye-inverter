@@ -4,6 +4,7 @@ ems_remote_power: {}
 
 substitutions:
   ems_remote_power_qualified: "false"
+  ems_remote_power_supervised_charge: "false"
 
 globals:
   - id: ems_power_driver
@@ -67,7 +68,11 @@ api:
             data: !lambda |-
               const auto &d=id(ems_power_driver);
               root["contract"]=ems_remote_power::CONTRACT;
-              root["qualified"]=bool(${ems_remote_power_qualified});
+              const bool full=bool(${ems_remote_power_qualified}) && !bool(${ems_remote_power_supervised_charge});
+              const bool scoped=bool(${ems_remote_power_supervised_charge}) && !bool(${ems_remote_power_qualified});
+              root["qualified"]=full;
+              root["supervised_charge"]=scoped;
+              root["supervised_charge_available"]=scoped && d.owner().empty() && d.sequence()==0 && d.state()=="IDLE";
               root["boot"]=std::to_string(id(ems_native_boot));
               root["owner"]=d.owner();
               root["sequence"]=d.sequence();
@@ -104,10 +109,12 @@ api:
               const std::string o(owner.c_str(),owner.size());
               const std::string k(operation.c_str(),operation.size());
               bool accepted=false;
+              const bool full=bool(${ems_remote_power_qualified}) && !bool(${ems_remote_power_supervised_charge});
+              const bool scoped=bool(${ems_remote_power_supervised_charge}) && !bool(${ems_remote_power_qualified});
               if (id(ems_native_boot) && std::string(expected_boot.c_str(),expected_boot.size())==std::to_string(id(ems_native_boot)) &&
-                  bool(${ems_remote_power_qualified})) {
-                if (k=="SET") accepted=d.submit(o,sequence,word,millis_64(),true,
-                    id(ems_power_local_ok) && id(ems_power_local_ok)(word));
+                  (full || scoped)) {
+                if (k=="SET") accepted=d.submit(o,sequence,word,millis_64(),full,
+                    id(ems_power_local_ok) && id(ems_power_local_ok)(word),scoped);
                 else if (k=="STOP") accepted=d.stop(o,sequence);
                 else if (k=="OBSERVE") accepted=d.observe_native(o,sequence);
                 else if (k=="RELEASE") accepted=d.release(o,sequence);
@@ -125,7 +132,8 @@ interval:
     then:
       - lambda: |-
           auto &d=id(ems_power_driver);
-          const bool ok=bool(${ems_remote_power_qualified}) && id(ems_power_local_ok) &&
+          const bool enabled=bool(${ems_remote_power_qualified}) != bool(${ems_remote_power_supervised_charge});
+          const bool ok=enabled && id(ems_power_local_ok) &&
               id(ems_power_local_ok)(d.wanted()) && id(ems_power_local_ok)(d.confirmed());
           d.supervise(millis_64(),ok);
       - if:

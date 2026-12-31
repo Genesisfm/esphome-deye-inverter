@@ -93,6 +93,32 @@ int main(){
   auto resumed=apply(-100); assert(resumed==2);
   assert(trace.reg_attempt(0)==trace.reg_ack(0));
   std::cout<<"Remote wire trace: entry="<<entry<<" steady100=0 adjacent=0 charge_delta=2 reversal=2 discharge_delta=1 hold=1 watchdog=1 stop=1 resume="<<resumed<<" total="<<wire.writes.size()<<"\\n";
+  // A supervised charge uses exactly the same normal driver/lease, once per
+  // receiver boot. Full qualification remains false; no positive/zero output,
+  // oversized charge, second SET, renewal or watchdog refresh is permitted.
+  Driver scoped; Bus supervised;
+  assert(!scoped.submit("scoped",1,33,100,false,true,true));
+  assert(!scoped.submit("scoped",1,0,100,false,true,true));
+  assert(!scoped.submit("scoped",1,-34,100,false,true,true));
+  assert(!scoped.submit("scoped",1,-33,100,true,true,true));
+  assert(scoped.submit("scoped",1,-33,100,false,true,true));
+  supervised.drain(scoped,101);
+  assert(scoped.state()=="ACTIVE" && scoped.confirmed()==-33);
+  auto scoped_writes=supervised.writes.size();
+  assert(!scoped.submit("scoped",2,-33,200,false,true,true));
+  assert(!scoped.submit("scoped",2,-20,300,false,true,true));
+  assert(!scoped.submit("other",2,-33,400,false,true,true));
+  scoped.supervise(100+LEASE_MS,true); supervised.drain(scoped,100+LEASE_MS);
+  assert(scoped.state()=="NATIVE" && scoped.mode()==0);
+  assert(supervised.writes.size()==scoped_writes+1);
+  assert(scoped.reg_attempt(1)==1);
+  assert(scoped.release("scoped",2));
+  assert(!scoped.submit("next",3,-33,100+LEASE_MS+1,false,true,true));
+  Driver interrupted; Bus interruption;
+  assert(interrupted.submit("scoped",1,-33,100,false,true,true));
+  assert(interrupted.begin()); interrupted.supervise(110,false);
+  interrupted.read(std::vector<uint16_t>(10,0),120); interruption.drain(interrupted,120);
+  assert(interrupted.state()=="NATIVE" && interruption.writes.empty());
   Driver uncertainty; assert(uncertainty.stop("durable",1));
   assert(uncertainty.begin()); uncertainty.failed();
   assert(uncertainty.state()=="UNCERTAIN" && !uncertainty.release("durable",2));
