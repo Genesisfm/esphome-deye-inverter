@@ -10,6 +10,7 @@ namespace ems_remote_power {
 // external to this protocol engine; never infer it from ACK or zero tests.
 inline constexpr uint16_t WATCHDOG_S=60;
 inline constexpr uint64_t LEASE_MS=15000;
+inline constexpr int SUPERVISED_MAX_WORD=33;
 inline constexpr const char *CONTRACT="sg05-15k-battery-power-v1";
 struct Op {
   uint16_t reg{}, value{}, count{1};
@@ -18,9 +19,14 @@ struct Op {
 class Driver {
  public:
   bool submit(const std::string &owner, int seq, int word, uint64_t now,
-              bool qualified, bool healthy) {
-    if (!qualified || !healthy || owner.empty() || owner.size()>64 ||
+              bool qualified, bool healthy, bool supervised_charge=false) {
+    // Separate one-shot authorization, never equivalent to full qualification.
+    // The existing lease is not renewable in this scope. Any prior command
+    // consumes this boot; no repeat on recovery, delayed frames or restart of EMS.
+    if (qualified==supervised_charge || !healthy || owner.empty() || owner.size()>64 ||
         seq<=seq_ || word < -1000 || word>1000 || busy() || stopping_ || fault_) return false;
+    if (supervised_charge && (!owner_.empty() || seq_!=0 || word>=0 || word < -SUPERVISED_MAX_WORD))
+      return false;
     if (!owner_.empty() && (owner_!=owner || seq<=seq_)) return false;
     if (owner_.empty()) {
       owner_=owner; seq_=seq; wanted_=word; lease_at_=now;

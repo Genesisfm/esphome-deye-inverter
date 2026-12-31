@@ -121,3 +121,8 @@ native maintenance/readback/diagnostic contracts. Remove obsolete P2/P3 HA
 trial entities only after confirmed native recovery. The status action now
 also exposes last transmitted register/value, watchdog and lease ages,
 without any new Modbus request. No firmware upload by B.1.
+
+
+## Separate supervised charge authorization
+
+`ems_remote_power_supervised_charge` defaults to false. It is mutually exclusive with `ems_remote_power_qualified` and is not physical qualification. The existing authenticated API and same normal driver allow one negative target (-33..-1) on an unused boot, no renewals or further SET, and the original local lease and negative recovery path. Status reports the distinct scope and whether it is still available. No extra reads or diagnostic writes. An independently assessed on-site safety envelope and compatible boot-bound EMS permission are required before any physical use; the candidate 495 W command cap is not a guaranteed physical limit. Neither enable on upgrade nor infer full release from this permission.
