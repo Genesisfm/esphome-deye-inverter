@@ -1,0 +1,169 @@
+#pragma once
+#include <array>
+#include <cstdint>
+#include <deque>
+#include <string>
+#include <cmath>
+
+namespace ems_remote_power {
+// Deye three-phase map p41, battery side strategy 2. Qualification is
+// external to this protocol engine; never infer it from ACK or zero tests.
+inline constexpr uint16_t WATCHDOG_S=60;
+inline constexpr uint64_t LEASE_MS=15000;
+inline constexpr const char *CONTRACT="sg05-15k-battery-power-v1";
+struct Op {
+  uint16_t reg{}, value{}, count{1};
+  bool write{}, check{};
+};
+class Driver {
+ public:
+  bool submit(const std::string &owner, int seq, int word, uint64_t now,
+              bool qualified, bool healthy) {
+    if (!qualified || !healthy || owner.empty() || owner.size()>64 ||
+        seq<=seq_ || word < -1000 || word>1000 || busy() || stopping_ || fault_) return false;
+    if (!owner_.empty() && (owner_!=owner || seq<=seq_)) return false;
+    if (owner_.empty()) {
+      owner_=owner; seq_=seq; wanted_=word; lease_at_=now;
+      queue_.push_back({1100,0,10,false,false});
+      state_="ENTERING"; return true;
+    }
+    if (state_!="ACTIVE") return false;
+    seq_=seq; wanted_=word; lease_at_=now;
+    // Across quarters, an unchanged target is not a Modbus setpoint.
+    if (word!=confirmed_) {
+      if ((word<0 && confirmed_>0) || (word>0 && confirmed_<0)) pair(1109,0);
+      pair(1109,encode(word));
+    }
+    // Refresh only the watchdog, and only from a new, admitted normal
+    // cycle. Exact physical refresh behavior is a qualification condition.
+    if (now-watchdog_at_ >= uint64_t(WATCHDOG_S)*500) pair(1101,WATCHDOG_S);
+    queue_.push_back({1100,0,10,false,true});
+    state_="APPLYING";
+    return true;
+  }
+  bool stop(const std::string &owner,int seq) {
+    if (owner.empty() || owner.size()>64 || seq<=0 ||
+        (seq<=seq_ || (!owner_.empty() && owner_!=owner))) return false;
+    if (state_=="UNCERTAIN" || stopping_) return false;
+    if (owner_.empty()) owner_=owner;
+    seq_=seq; request_stop(); return true;
+  }
+  bool release(const std::string &owner,int seq) {
+    if(owner_!=owner || seq<=seq_ || busy() || state_!="NATIVE" || mode_!=0) return false;
+    owner_.clear(); seq_=seq; wanted_=confirmed_=0; fault_=false; state_="IDLE"; return true;
+  }
+  // Existing local health/heartbeat and a distinct current controller
+  // cycle must both remain valid. No positive replays after loss.
+  void supervise(uint64_t now,bool healthy) {
+    if (!owner_.empty() && !stopping_ && state_!="NATIVE" && state_!="UNCERTAIN" &&
+        (!healthy || now<lease_at_ || now-lease_at_>=LEASE_MS)) request_stop();
+  }
+  bool ready() const { return !inflight_ && !queue_.empty(); }
+  bool busy() const { return inflight_ || !queue_.empty(); }
+  Op op() const { return inflight_ ? current_ : queue_.empty() ? Op{} : queue_.front(); }
+  bool begin() {
+    if (!ready()) return false;
+    current_=queue_.front(); queue_.pop_front(); inflight_=true; return true;
+  }
+  void failed() {
+    if (!inflight_) return;
+    if (current_.write) ++uncertain_writes_;
+    inflight_=false;
+    if (stopping_ && !stop_started_) { start_stop(); return; }
+    if (stopping_) { queue_.clear(); state_="UNCERTAIN"; fault_=true; return; }
+    fault_=true; request_stop();
+  }
+  void written(uint64_t now) {
+    if (!inflight_ || !current_.write) { failed(); return; }
+    ++ack_writes_;
+    if (current_.reg==1101) watchdog_at_=now;
+    inflight_=false;
+    if (stopping_ && !stop_started_) { start_stop(); return; }
+    finish();
+  }
+  template<class Values> void read(const Values &values,uint64_t now) {
+    if (!inflight_ || current_.write || values.size()!=current_.count) { failed(); return; }
+    const Op p=current_; inflight_=false;
+    if (stopping_ && !stop_started_) { start_stop(); return; }
+    if (p.count==10) {
+      mode_=values[0]; mode_at_=now;
+      if (stopping_) { stop_from_mode(); return; }
+      if (p.check) {
+        if(mode_!=1 || values[1]==0 || values[1]>WATCHDOG_S || values[4]!=1 ||
+            values[5]!=2 || values[9]!=encode(wanted_)) { fault_=true;request_stop();return; }
+        confirmed_=wanted_; ++verified_reads_; finish(); return;
+      }
+      if (mode_!=0) { fault_=true; state_="UNCERTAIN"; queue_.clear(); return; }
+      // Stage from fresh words, not cached HA states. Activation last,
+      // and the first nonzero command strictly after 1100=1 readback.
+      if (values[1]!=WATCHDOG_S) pair(1101,WATCHDOG_S);
+      else watchdog_at_=now;
+      if (values[4]!=1) pair(1104,1);
+      if (values[5]!=2) pair(1105,2);
+      if (values[9]!=0) pair(1109,0);
+      pair(1100,1);
+      if (wanted_) pair(1109,encode(wanted_));
+      queue_.push_back({1100,0,10,false,true});
+      return;
+    }
+    const uint16_t raw=values[0];
+    if (p.reg==1100) { mode_=raw; mode_at_=now; }
+    if (stopping_ && !p.check) { stop_from_mode(); return; }
+    const bool match=p.reg==1101 && p.check ? raw>0 && raw<=p.value : raw==p.value;
+    if (!p.check || !match) {
+      fault_=true;
+      if (stopping_) { queue_.clear(); state_="UNCERTAIN"; }
+      else request_stop();
+      return;
+    }
+    if (p.reg==1109) confirmed_=raw>=32768 ? int(raw)-65536 : int(raw);
+    ++verified_reads_;
+    finish();
+  }
+  const std::string &owner()const{return owner_;}
+  const std::string &state()const{return state_;}
+  int sequence()const{return seq_;}
+  int wanted()const{return wanted_;}
+  int confirmed()const{return confirmed_;}
+  uint16_t mode()const{return mode_;}
+  uint64_t mode_at()const{return mode_at_;}
+  uint64_t writes()const{return ack_writes_;}
+  uint64_t uncertain_writes()const{return uncertain_writes_;}
+  uint64_t verified_reads()const{return verified_reads_;}
+  bool stopping()const{return stopping_;}
+ private:
+  static uint16_t encode(int word){return uint16_t(word);}
+  void pair(uint16_t reg,uint16_t value) {
+    queue_.push_back({reg,value,1,true,false});
+    queue_.push_back({reg,value,1,false,true});
+  }
+  void request_stop() {
+    if (state_=="UNCERTAIN" || stopping_) return;
+    stopping_=true; stop_started_=false; state_="STOPPING"; queue_.clear();
+    if (!inflight_) start_stop();
+  }
+  void start_stop() {
+    queue_.clear(); stop_started_=true;
+    queue_.push_back({1100,0,1,false,false});
+  }
+  void stop_from_mode() {
+    if (mode_==0) { finish(); return; }
+    if (mode_!=1) { state_="UNCERTAIN"; fault_=true; return; }
+    pair(1100,0);
+  }
+  void finish() {
+    if (!queue_.empty()) return;
+    if (stopping_) {
+      if (mode_!=0) { state_="UNCERTAIN"; fault_=true; return; }
+      state_="NATIVE"; stopping_=false; // owner retained until explicit release/new boot
+    } else state_="ACTIVE";
+  }
+  std::deque<Op> queue_;
+  Op current_{};
+  bool inflight_{},stopping_{},stop_started_{},fault_{};
+  std::string owner_,state_{"IDLE"};
+  int seq_{},wanted_{},confirmed_{};
+  uint16_t mode_{65535};
+  uint64_t lease_at_{},watchdog_at_{},mode_at_{},ack_writes_{},uncertain_writes_{},verified_reads_{};
+};
+} // namespace ems_remote_power

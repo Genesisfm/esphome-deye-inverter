@@ -13,6 +13,11 @@ substitutions:
 
 packages:
   ems: !include ../../pv_inverter/deye_hybrid_3p_lv_ems.yaml
+  remote: !include ../../pv_inverter/optional/ems_remote_power.yaml
+
+esphome:
+  includes:
+    - ../../pv_inverter/optional/ems_remote_power.h
 
 esp32:
   variant: esp32s3

@@ -1,0 +1,68 @@
+#include "ems_remote_power.h"
+#include <cassert>
+#include <vector>
+#include <map>
+using namespace ems_remote_power;
+struct Bus {
+  std::map<int,uint16_t> regs{{1100,0},{1101,65535},{1104,0},{1105,2},{1109,123}};
+  std::vector<std::pair<int,int>> writes;
+  void drain(Driver &d,uint64_t now) {
+    for(int n=0; d.ready() && n<30; ++n) {
+      auto op=d.op(); assert(d.begin());
+      if(op.write) {regs[op.reg]=op.value; writes.emplace_back(op.reg,op.value);d.written(now);}
+      else {
+        std::vector<uint16_t> vals;
+        for(int i=0;i<op.count;i++) vals.push_back(regs[op.reg+i]);
+        d.read(vals,now);
+      }
+    }
+    assert(!d.busy());
+  }
+};
+int main(){
+  Driver d; Bus b;
+  assert(!d.submit("owner",1,-100,100,false,true));
+  assert(!d.submit("owner",1,-100,100,true,false));
+  assert(d.submit("owner",1,-100,100,true,true));
+  b.drain(d,100);
+  assert(d.state()=="ACTIVE" && d.mode()==1 && d.confirmed()==-100);
+  assert(b.writes.back()==std::make_pair(1109,65436));
+  assert(b.writes[b.writes.size()-2]==std::make_pair(1100,1));
+  assert(!d.submit("other",2,10,200,true,true));
+  auto n=b.writes.size();
+  for(int i=2;i<=101;++i){
+    assert(d.submit("owner",i,-100,100+i,true,true));b.drain(d,100+i);
+  }
+  assert(b.writes.size()==n);
+  assert(d.submit("owner",102,100,1000,true,true));b.drain(d,1000);
+  assert(d.confirmed()==100 && b.writes.size()==n+2);
+  assert(d.submit("owner",103,0,2000,true,true));b.drain(d,2000);
+  assert(d.confirmed()==0 && b.writes.size()==n+3);
+  assert(d.submit("owner",104,0,30100,true,true));b.drain(d,30100);
+  assert(b.writes.back()==std::make_pair(1101,60));
+  d.supervise(45100,true);b.drain(d,45100);
+  assert(d.state()=="NATIVE" && d.mode()==0);
+  assert(d.release("owner",105));
+  assert(!d.submit("old",104,100,45200,true,true));
+  assert(d.submit("new",106,20,45200,true,true));
+  assert(d.begin());d.supervise(45201,false);
+  // An in-flight earlier request cannot authorize any more positive stages.
+  d.read(std::vector<uint16_t>(10,0),45202);b.drain(d,45203);
+  assert(d.state()=="NATIVE");
+  assert(d.release("new",107));
+  assert(d.submit("ambiguous",108,100,45300,true,true));
+  assert(d.begin());d.read(std::vector<uint16_t>(10,0),45301);
+  assert(d.begin());d.failed();b.drain(d,45302);
+  assert(d.state()=="NATIVE");
+  assert(!d.submit("ambiguous",109,100,45400,true,true));
+  assert(d.release("ambiguous",109));
+  // Receiver after reboot cannot accept a delayed permit with old boot;
+  // the YAML API checks boot and sequence. A fresh explicit stop can
+  // recover a known durable EMS owner; ACK alone is not native evidence.
+  Driver restarted; Bus active; active.regs[1100]=1;
+  assert(restarted.stop("durable",1));active.drain(restarted,50000);
+  assert(restarted.mode()==0 && restarted.state()=="NATIVE");
+  Driver uncertainty; assert(uncertainty.stop("durable",1));
+  assert(uncertainty.begin()); uncertainty.failed();
+  assert(uncertainty.state()=="UNCERTAIN" && !uncertainty.release("durable",2));
+}
