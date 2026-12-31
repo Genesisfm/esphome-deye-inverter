@@ -9,7 +9,7 @@ struct Bus {
   void drain(Driver &d,uint64_t now) {
     for(int n=0; d.ready() && n<30; ++n) {
       auto op=d.op(); assert(d.begin());
-      if(op.write) {regs[op.reg]=op.value; writes.emplace_back(op.reg,op.value);d.written(now);}
+      if(op.write) {d.sent();regs[op.reg]=op.value; writes.emplace_back(op.reg,op.value);d.written(now);}
       else {
         std::vector<uint16_t> vals;
         for(int i=0;i<op.count;i++) vals.push_back(regs[op.reg+i]);
@@ -34,6 +34,7 @@ int main(){
     assert(d.submit("owner",i,-100,100+i,true,true));b.drain(d,100+i);
   }
   assert(b.writes.size()==n);
+  assert(d.reg_attempt(0)==1 && d.reg_ack(0)==1);
   assert(d.submit("owner",102,100,1000,true,true));b.drain(d,1000);
   assert(d.confirmed()==100 && b.writes.size()==n+2);
   assert(d.submit("owner",103,0,2000,true,true));b.drain(d,2000);
@@ -62,6 +63,9 @@ int main(){
   Driver restarted; Bus active; active.regs[1100]=1;
   assert(restarted.stop("durable",1));active.drain(restarted,50000);
   assert(restarted.mode()==0 && restarted.state()=="NATIVE");
+  Driver external; Bus foreign; foreign.regs[1100]=1;
+  assert(external.submit("new",1,100,50000,true,true));foreign.drain(external,50000);
+  assert(external.state()=="UNCERTAIN" && foreign.writes.empty());
   Driver uncertainty; assert(uncertainty.stop("durable",1));
   assert(uncertainty.begin()); uncertainty.failed();
   assert(uncertainty.state()=="UNCERTAIN" && !uncertainty.release("durable",2));

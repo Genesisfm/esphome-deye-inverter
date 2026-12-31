@@ -80,6 +80,10 @@ api:
               root["ack_writes"]=std::to_string(d.writes());
               root["uncertain_writes"]=std::to_string(d.uncertain_writes());
               root["verified_reads"]=std::to_string(d.verified_reads());
+              auto attempts=root["register_attempts"].to<JsonObject>();
+              auto acks=root["register_acks"].to<JsonObject>();
+              const char *names[]={"1100","1101","1104","1105","1109"};
+              for(size_t i=0;i<5;++i) {attempts[names[i]]=std::to_string(d.reg_attempt(i)); acks[names[i]]=std::to_string(d.reg_ack(i));}
               root["local_ok"]=id(ems_power_local_ok) && id(ems_power_local_ok)(d.wanted());
     - action: ems_remote_power_command
       supports_response: only
@@ -96,7 +100,7 @@ api:
               const std::string o(owner.c_str(),owner.size());
               const std::string k(operation.c_str(),operation.size());
               bool accepted=false;
-              if (id(ems_native_boot) && expected_boot==std::to_string(id(ems_native_boot)) &&
+              if (id(ems_native_boot) && std::string(expected_boot.c_str(),expected_boot.size())==std::to_string(id(ems_native_boot)) &&
                   bool(${ems_remote_power_qualified})) {
                 if (k=="SET") accepted=d.submit(o,sequence,word,millis_64(),true,
                     id(ems_power_local_ok) && id(ems_power_local_ok)(word));
@@ -137,6 +141,8 @@ interval:
                       address: ${ems_monitor_slave}
                       start_address: !lambda return id(ems_power_driver).op().reg;
                       values: !lambda return std::vector<uint16_t>{id(ems_power_driver).op().value};
+                      on_sent:
+                        - lambda: id(ems_power_driver).sent();
                       on_response:
                         - lambda: id(ems_power_driver).written(millis_64());
                       on_error:

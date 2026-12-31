@@ -45,7 +45,7 @@ class Driver {
     if (owner.empty() || owner.size()>64 || seq<=0 ||
         (seq<=seq_ || (!owner_.empty() && owner_!=owner))) return false;
     if (state_=="UNCERTAIN" || stopping_) return false;
-    if (owner_.empty()) owner_=owner;
+    if (owner_.empty()) { owner_=owner; activation_may_have_sent_=true; } // explicit durable-owner recovery after boot
     seq_=seq; request_stop(); return true;
   }
   bool observe_native(const std::string &owner,int seq) {
@@ -55,7 +55,7 @@ class Driver {
   }
   bool release(const std::string &owner,int seq) {
     if(owner_!=owner || seq<=seq_ || busy() || state_!="NATIVE" || mode_!=0) return false;
-    owner_.clear(); seq_=seq; wanted_=confirmed_=0; fault_=false; state_="IDLE"; return true;
+    owner_.clear(); seq_=seq; wanted_=confirmed_=0; fault_=false; activation_may_have_sent_=false; state_="IDLE"; return true;
   }
   // Existing local health/heartbeat and a distinct current controller
   // cycle must both remain valid. No positive replays after loss.
@@ -78,9 +78,17 @@ class Driver {
     if (stopping_) { queue_.clear(); state_="UNCERTAIN"; fault_=true; return; }
     fault_=true; request_stop();
   }
+  void sent() {
+    if(inflight_ && current_.write) {
+      int i=reg_index(current_.reg); if(i>=0) ++attempts_[i];
+      if(current_.reg==1100 && current_.value==1) activation_may_have_sent_=true;
+    }
+  }
+  uint64_t reg_attempt(size_t i)const{return attempts_.at(i);}
+  uint64_t reg_ack(size_t i)const{return acks_.at(i);}
   void written(uint64_t now) {
     if (!inflight_ || !current_.write) { failed(); return; }
-    ++ack_writes_;
+    ++ack_writes_; int i=reg_index(current_.reg); if(i>=0) ++acks_[i];
     if (current_.reg==1101) watchdog_at_=now;
     inflight_=false;
     if (stopping_ && !stop_started_) { start_stop(); return; }
@@ -137,6 +145,11 @@ class Driver {
   uint64_t verified_reads()const{return verified_reads_;}
   bool stopping()const{return stopping_;}
  private:
+  static int reg_index(uint16_t r) {
+    const uint16_t regs[]={1100,1101,1104,1105,1109};
+    for(int i=0;i<5;++i) if(regs[i]==r) return i;
+    return -1;
+  }
   static uint16_t encode(int word){return uint16_t(word);}
   void pair(uint16_t reg,uint16_t value) {
     queue_.push_back({reg,value,1,true,false});
@@ -153,7 +166,7 @@ class Driver {
   }
   void stop_from_mode() {
     if (mode_==0) { finish(); return; }
-    if (mode_!=1) { state_="UNCERTAIN"; fault_=true; return; }
+    if (mode_!=1 || !activation_may_have_sent_) { state_="UNCERTAIN"; fault_=true; return; }
     pair(1100,0);
   }
   void finish() {
@@ -163,9 +176,10 @@ class Driver {
       state_="NATIVE"; stopping_=false; // owner retained until explicit release/new boot
     } else state_="ACTIVE";
   }
+  std::array<uint64_t,5> attempts_{},acks_{};
   std::deque<Op> queue_;
   Op current_{};
-  bool inflight_{},stopping_{},stop_started_{},fault_{};
+  bool inflight_{},stopping_{},stop_started_{},fault_{},activation_may_have_sent_{};
   std::string owner_,state_{"IDLE"};
   int seq_{},wanted_{},confirmed_{};
   uint16_t mode_{65535};
