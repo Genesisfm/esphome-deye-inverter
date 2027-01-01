@@ -148,7 +148,31 @@ static void mismatch_evidence() {
   assert(d.mismatch_expected()==uint16_t(-100) && d.mismatch_actual()==uint16_t(-80));
   assert(d.reg_attempt(4)==3); // no replay after unconfirmed FC03
 }
+static void active_lease_boundary() {
+  // Incoming command beats the next supervise() callback by up to one tick.
+  for (int target : {0, 40, 80, 115, -80}) {
+    Driver d; Bus b;
+    assert(d.submit_operator_normal("p",1,80,100,true));
+    b.drain(d,101);
+    const auto last_valid=100+LEASE_MS-1;
+    assert(d.submit_operator_normal("p",2,80,last_valid,true));
+    b.drain(d,last_valid);
+    assert(d.state()=="ACTIVE" && d.lease_at()==last_valid);
+    const auto deadline=last_valid+LEASE_MS;
+    const auto writes=b.writes.size();
+    assert(!d.submit_operator_normal("p",3,target,deadline,true));
+    assert(d.stopping() && std::string(d.stop_reason())=="CONTROLLER_LEASE_EXPIRED");
+    assert(d.sequence()==2 && d.wanted()==80 && d.lease_at()==last_valid);
+    d.supervise(deadline+1,true);
+    b.drain(d,deadline+2);
+    assert(d.state()=="NATIVE" && b.writes.size()==writes+1);
+    assert(b.writes.back()==std::make_pair(1100,0));
+    assert(!d.submit_operator_normal("p",3,target,deadline+3,true));
+    assert(d.release("p",3));
+  }
+}
 int main(){
+  active_lease_boundary();
   pending_reductions();
   mismatch_evidence();
   Driver d; Bus b;
@@ -166,9 +190,9 @@ int main(){
   }
   assert(b.writes.size()==n);
   assert(d.reg_attempt(0)==1 && d.reg_ack(0)==1);
-  assert(d.submit("owner",102,100,1000,true,true));b.drain(d,1000);
+  assert(d.submit("owner",102,100,10500,true,true));b.drain(d,10500);
   assert(d.confirmed()==100 && b.writes.size()==n+2);
-  assert(d.submit("owner",103,0,2000,true,true));b.drain(d,2000);
+  assert(d.submit("owner",103,0,20500,true,true));b.drain(d,20500);
   assert(d.confirmed()==0 && b.writes.size()==n+3);
   assert(d.submit("owner",104,0,30100,true,true));b.drain(d,30100);
   assert(b.writes.back()==std::make_pair(1101,60));
@@ -214,6 +238,8 @@ int main(){
   assert(apply(-200)==1); assert(apply(-150)==1);
   assert(apply(100)==2); assert(apply(200)==1);
   assert(apply(0)==1);
+  time=10000; assert(apply(0)==0);
+  time=20000; assert(apply(0)==0);
   time=30200; assert(apply(0)==1);
   assert(trace.last_sent_reg()==1101 && trace.last_sent_value()==60);
   auto before=wire.writes.size();

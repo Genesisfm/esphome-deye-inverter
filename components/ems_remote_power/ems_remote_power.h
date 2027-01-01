@@ -47,6 +47,9 @@ class Driver {
       state_="ENTERING"; return true;
     }
     if (state_!="ACTIVE") return false;
+    // The API can run between supervision ticks. Never resurrect an
+    // expired owner, even for an unchanged or smaller ACTIVE setpoint.
+    if (!lease_live(now)) { request_stop("CONTROLLER_LEASE_EXPIRED"); return false; }
     seq_=seq; wanted_=word; renew_lease(now);
     // Across quarters, an unchanged target is not a Modbus setpoint.
     if (word!=confirmed_) {
@@ -104,7 +107,7 @@ class Driver {
   // cycle must both remain valid. No positive replays after loss.
   void supervise(uint64_t now,bool healthy) {
     if (!owner_.empty() && !stopping_ && state_!="NATIVE" && state_!="UNCERTAIN" &&
-        (!healthy || now<lease_at_ || now-lease_at_>=LEASE_MS))
+        (!healthy || !lease_live(now)))
       request_stop(!healthy?"LOCAL_HEALTH":"CONTROLLER_LEASE_EXPIRED");
   }
   bool ready() const { return !inflight_ && !queue_.empty(); }
@@ -207,9 +210,12 @@ class Driver {
   }
   static uint16_t encode(int word){return uint16_t(word);}
   static int decode(uint16_t raw) { return raw>=32768 ? int(raw)-65536 : int(raw); }
+  bool lease_live(uint64_t now) const {
+    return now>=lease_at_ && now-lease_at_<LEASE_MS;
+  }
   bool pending_live(uint64_t now) const {
     return busy() && !stopping_ && !fault_ && (state_=="ENTERING" || state_=="APPLYING") &&
-           now>=lease_at_ && now-lease_at_<LEASE_MS;
+           lease_live(now);
   }
   bool mismatch(uint16_t reg,uint16_t expected,uint16_t actual) {
     if (reg==1101 ? (actual>0 && actual<=expected) : actual==expected) return false;

@@ -142,7 +142,10 @@ existing boot, exclusive owner, increasing sequence, local safety and live
 15 s lease checks still apply. The status field `pending_reduction_available`
 allows a compatible controller to distinguish this from the older exact-word
 renewal. A reduction with no new ACK or verified read leaves the current
-lease deadline unchanged. A higher target or reversal must wait for ACTIVE
+lease deadline unchanged. The ACTIVE submission path also checks the same
+15 s deadline before renewal. A command at or past expiry invokes the usual
+stop even if the next supervision tick has not yet run. A higher target or
+reversal must wait for ACTIVE
 or use the existing safe stop path as appropriate. Never treat a lower request
 as proof that a physically unsafe old word has already been replaced.
 
