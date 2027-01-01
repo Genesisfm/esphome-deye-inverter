@@ -1,5 +1,5 @@
 # Normal production Remote transport, added to the existing native bundle.
-# Separate reviewed qualification is required; stock Modbus, no new bus.
+# Explicit EMS operator release; stock Modbus, no new bus. Legacy compile scopes remain compatible.
 ems_remote_power: {}
 
 substitutions:
@@ -71,6 +71,8 @@ api:
               const bool full=bool(${ems_remote_power_qualified}) && !bool(${ems_remote_power_supervised_charge});
               const bool scoped=bool(${ems_remote_power_supervised_charge}) && !bool(${ems_remote_power_qualified});
               root["qualified"]=full;
+              root["ems_release_supported"]=!bool(${ems_remote_power_supervised_charge});
+              root["operator_normal_owner"]=d.operator_normal_owner();
               root["supervised_charge"]=scoped;
               root["supervised_charge_available"]=scoped && d.owner().empty() && d.sequence()==0 && d.state()=="IDLE";
               root["boot"]=std::to_string(id(ems_native_boot));
@@ -111,13 +113,18 @@ api:
               bool accepted=false;
               const bool full=bool(${ems_remote_power_qualified}) && !bool(${ems_remote_power_supervised_charge});
               const bool scoped=bool(${ems_remote_power_supervised_charge}) && !bool(${ems_remote_power_qualified});
-              if (id(ems_native_boot) && std::string(expected_boot.c_str(),expected_boot.size())==std::to_string(id(ems_native_boot)) &&
-                  (full || scoped)) {
-                if (k=="SET") accepted=d.submit(o,sequence,word,millis_64(),full,
+              // SET_NORMAL carries the explicit normal EMS release. It is not
+              // a standalone arming command and uses the same durable owner/lease.
+              const bool operator_release=!bool(${ems_remote_power_supervised_charge});
+              if (id(ems_native_boot) && std::string(expected_boot.c_str(),expected_boot.size())==std::to_string(id(ems_native_boot))) {
+                if (k=="SET_NORMAL" && operator_release)
+                  accepted=d.submit_operator_normal(o,sequence,word,millis_64(),
+                      id(ems_power_local_ok) && id(ems_power_local_ok)(word));
+                else if (k=="SET" && (full || scoped)) accepted=d.submit(o,sequence,word,millis_64(),full,
                     id(ems_power_local_ok) && id(ems_power_local_ok)(word),scoped);
-                else if (k=="STOP") accepted=d.stop(o,sequence);
-                else if (k=="OBSERVE") accepted=d.observe_native(o,sequence);
-                else if (k=="RELEASE") accepted=d.release(o,sequence);
+                else if (k=="STOP" && (full || scoped || operator_release)) accepted=d.stop(o,sequence);
+                else if (k=="OBSERVE" && (full || scoped || operator_release)) accepted=d.observe_native(o,sequence);
+                else if (k=="RELEASE" && (full || scoped || operator_release)) accepted=d.release(o,sequence);
               }
               root["accepted"]=accepted;
               root["sequence"]=d.sequence();
@@ -132,7 +139,7 @@ interval:
     then:
       - lambda: |-
           auto &d=id(ems_power_driver);
-          const bool enabled=bool(${ems_remote_power_qualified}) != bool(${ems_remote_power_supervised_charge});
+          const bool enabled=d.operator_normal_owner() || (bool(${ems_remote_power_qualified}) != bool(${ems_remote_power_supervised_charge}));
           const bool ok=enabled && id(ems_power_local_ok) &&
               id(ems_power_local_ok)(d.wanted()) && id(ems_power_local_ok)(d.confirmed());
           d.supervise(millis_64(),ok);

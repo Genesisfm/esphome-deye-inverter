@@ -47,6 +47,14 @@ class Driver {
     state_="APPLYING";
     return true;
   }
+  // Explicit normal authority via the authenticated EMS command, scoped to
+  // this in-memory owner and the existing lease. Never restore on boot.
+  bool submit_operator_normal(const std::string &owner,int seq,int word,uint64_t now,bool healthy) {
+    if (!submit(owner,seq,word,now,true,healthy)) return false;
+    operator_normal_owner_=true;
+    return true;
+  }
+  bool operator_normal_owner() const { return operator_normal_owner_; }
   bool stop(const std::string &owner,int seq) {
     if (owner.empty() || owner.size()>64 || seq<=0 ||
         (seq<=seq_ || (!owner_.empty() && owner_!=owner))) return false;
@@ -61,7 +69,7 @@ class Driver {
   }
   bool release(const std::string &owner,int seq) {
     if(owner_!=owner || seq<=seq_ || busy() || state_!="NATIVE" || mode_!=0) return false;
-    owner_.clear(); seq_=seq; wanted_=confirmed_=0; fault_=false; activation_may_have_sent_=false; state_="IDLE"; return true;
+    owner_.clear(); operator_normal_owner_=false; seq_=seq; wanted_=confirmed_=0; fault_=false; activation_may_have_sent_=false; state_="IDLE"; return true;
   }
   // Existing local health/heartbeat and a distinct current controller
   // cycle must both remain valid. No positive replays after loss.
@@ -191,6 +199,7 @@ class Driver {
   std::array<uint64_t,5> attempts_{},acks_{};
   std::deque<Op> queue_;
   Op current_{};
+  bool operator_normal_owner_{};
   bool inflight_{},stopping_{},stop_started_{},fault_{},activation_may_have_sent_{};
   std::string owner_,state_{"IDLE"};
   int seq_{},wanted_{},confirmed_{};
