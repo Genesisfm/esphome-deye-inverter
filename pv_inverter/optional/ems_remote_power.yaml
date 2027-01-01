@@ -74,6 +74,11 @@ api:
               root["ems_release_supported"]=!bool(${ems_remote_power_supervised_charge});
               root["operator_normal_owner"]=d.operator_normal_owner();
               root["pending_renewal_available"]=(full || d.operator_normal_owner()) && d.pending_renewal_available(millis_64());
+              root["pending_reduction_available"]=(full || d.operator_normal_owner()) && d.pending_reduction_available(millis_64());
+              root["mismatch_register"]=d.mismatch_register();
+              root["mismatch_expected"]=d.mismatch_expected();
+              root["mismatch_actual"]=d.mismatch_actual();
+              root["unverified_word"]=d.unverified_word();
               root["stop_reason"]=d.stop_reason();
               root["supervised_charge"]=scoped;
               root["supervised_charge_available"]=scoped && d.owner().empty() && d.sequence()==0 && d.state()=="IDLE";
@@ -97,7 +102,8 @@ api:
               auto acks=root["register_acks"].to<JsonObject>();
               const char *names[]={"1100","1101","1104","1105","1109"};
               for(size_t i=0;i<5;++i) {attempts[names[i]]=std::to_string(d.reg_attempt(i)); acks[names[i]]=std::to_string(d.reg_ack(i));}
-              root["local_ok"]=id(ems_power_local_ok) && id(ems_power_local_ok)(d.wanted());
+              root["local_ok"]=id(ems_power_local_ok) && id(ems_power_local_ok)(d.wanted()) &&
+                  (d.unverified_word()==d.confirmed() || id(ems_power_local_ok)(d.unverified_word()));
     - action: ems_remote_power_command
       supports_response: only
       variables:
@@ -119,11 +125,13 @@ api:
               // a standalone arming command and uses the same durable owner/lease.
               const bool operator_release=!bool(${ems_remote_power_supervised_charge});
               if (id(ems_native_boot) && std::string(expected_boot.c_str(),expected_boot.size())==std::to_string(id(ems_native_boot))) {
+                const auto healthy=[&]() {
+                  return id(ems_power_local_ok) && id(ems_power_local_ok)(word) && id(ems_power_local_ok)(d.confirmed()) &&
+                         (d.unverified_word()==d.confirmed() || id(ems_power_local_ok)(d.unverified_word()));
+                };
                 if (k=="SET_NORMAL" && operator_release)
-                  accepted=d.submit_operator_normal(o,sequence,word,millis_64(),
-                      id(ems_power_local_ok) && id(ems_power_local_ok)(word) && id(ems_power_local_ok)(d.confirmed()));
-                else if (k=="SET" && (full || scoped)) accepted=d.submit(o,sequence,word,millis_64(),full,
-                    id(ems_power_local_ok) && id(ems_power_local_ok)(word) && id(ems_power_local_ok)(d.confirmed()),scoped);
+                  accepted=d.submit_operator_normal(o,sequence,word,millis_64(),healthy());
+                else if (k=="SET" && (full || scoped)) accepted=d.submit(o,sequence,word,millis_64(),full,healthy(),scoped);
                 else if (k=="STOP" && (full || scoped || operator_release)) accepted=d.stop(o,sequence);
                 else if (k=="OBSERVE" && (full || scoped || operator_release)) accepted=d.observe_native(o,sequence);
                 else if (k=="RELEASE" && (full || scoped || operator_release)) accepted=d.release(o,sequence);
@@ -143,7 +151,8 @@ interval:
           auto &d=id(ems_power_driver);
           const bool enabled=d.operator_normal_owner() || (bool(${ems_remote_power_qualified}) != bool(${ems_remote_power_supervised_charge}));
           const bool ok=enabled && id(ems_power_local_ok) &&
-              id(ems_power_local_ok)(d.wanted()) && id(ems_power_local_ok)(d.confirmed());
+              id(ems_power_local_ok)(d.wanted()) && id(ems_power_local_ok)(d.confirmed()) &&
+              (d.unverified_word()==d.confirmed() || id(ems_power_local_ok)(d.unverified_word()));
           d.supervise(millis_64(),ok);
       - if:
           condition:

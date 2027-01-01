@@ -21,7 +21,160 @@ struct Bus {
     assert(!d.busy());
   }
 };
+static std::vector<uint16_t> block(int word) {
+  return {1,59,0,0,1,2,0,0,0,uint16_t(word)};
+}
+static void pending_reductions() {
+  // Shrink at every point of the real native-entry queue, including while
+  // a write or the corresponding read has been handed to the Modbus client.
+  for (int target : {115,80,83,-115}) {
+    const int lower=target>0 ? 50 : -50;
+    for (int step=0; step<12; ++step) {
+      Driver d; Bus b;
+      assert(d.submit_operator_normal("p",1,target,100,true));
+      for (int i=0; i<step; ++i) b.step(d,110+i);
+      assert(d.pending_reduction_available(200));
+      const bool progress=d.pending_renewal_available(200);
+      assert(!d.submit_operator_normal("q",2,lower,200,true));
+      assert(!d.submit_operator_normal("p",1,lower,200,true));
+      assert(!d.submit_operator_normal("p",2,lower,200,false));
+      assert(!d.submit_operator_normal("p",2,-lower,200,true));
+      assert(!d.submit_operator_normal("p",2,target*2,200,true));
+      assert(!d.submit_operator_normal("p",2,lower,100+LEASE_MS,true));
+      assert(d.submit_operator_normal("p",2,lower,200,true));
+      assert(d.lease_at()==(progress ? 200u : 100u));
+      assert(!d.pending_renewal_available(201));
+      assert(!d.submit_operator_normal("p",3,lower,201,true));
+      assert(d.submit_operator_normal("p",3,lower/2,201,true));
+      assert(d.lease_at()==(progress ? 200u : 100u));
+      b.drain(d,205);
+      assert(d.state()=="ACTIVE" && d.wanted()==lower/2 && d.confirmed()==lower/2);
+      assert(d.reg_attempt(0)==1 && d.reg_ack(0)==1);
+      assert(d.reg_attempt(4)==(step>=10 ? 3u : 2u)); // zero, [begun target,] lower
+      assert(d.reg_ack(4)==d.reg_attempt(4));
+    }
+  }
+  Driver d; Bus b;
+  assert(d.submit("p",1,115,100,true,true));
+  b.drain(d,101);
+  // A queued increase which collapses to the original word costs no write.
+  assert(d.submit("p",2,170,102,true,true));
+  assert(d.submit("p",3,115,103,true,true));
+  b.drain(d,104); assert(d.confirmed()==115 && d.reg_attempt(4)==2);
+  // Direction reversal retains its zero stage exactly once, also when the
+  // user asks for zero while that stage is still waiting for its FC03.
+  assert(d.submit("p",4,-115,105,true,true));
+  b.step(d,106); assert(d.unverified_word()==0 && d.confirmed()==115);
+  assert(d.submit("p",5,-80,107,true,true));
+  assert(d.submit("p",6,0,108,true,true));
+  assert(!d.pending_reduction_available(109));
+  b.drain(d,110); assert(d.confirmed()==0 && d.reg_attempt(4)==3);
+  assert(d.submit("p",7,-115,111,true,true));
+  assert(d.begin()); d.sent(); b.regs[1109]=uint16_t(-115);
+  assert(d.submit("p",8,-80,112,true,true));
+  assert(d.unverified_word()==-115 && d.wanted()==-80 && d.confirmed()==0);
+  d.written(113); assert(d.unverified_word()==-115);
+  assert(d.begin()); assert(d.submit("p",9,-40,114,true,true));
+  d.read(std::vector<uint16_t>{uint16_t(-115)},115);
+  assert(d.confirmed()==-115 && d.wanted()==-40 && d.busy());
+  b.drain(d,116);
+  assert(d.confirmed()==-40 && d.reg_attempt(4)==5);
+  // A full block already in flight must validate its original value.
+  assert(d.submit("p",10,-40,117,true,true));
+  assert(d.begin() && d.op().count==10);
+  assert(d.submit("p",11,-33,118,true,true));
+  assert(d.submit("p",12,0,119,true,true));
+  d.read(block(-40),120);
+  assert(d.busy() && d.confirmed()==-40 && d.wanted()==0);
+  b.drain(d,121);
+  assert(d.confirmed()==0 && d.reg_attempt(4)==6 && d.reg_attempt(0)==1);
+  for (int i=1; i<=3; ++i) {
+    assert(d.submit("p",12+i,0,10000*i,true,true));
+    b.drain(d,10000*i);
+  }
+  assert(d.submit("p",16,115,30101,true,true));
+  assert(d.submit("p",17,80,30102,true,true));
+  b.drain(d,30103);
+  assert(d.reg_attempt(1)==2 && d.confirmed()==80);
+  // No progress while waiting for the first native read: shrinking does
+  // not grant a longer lease or allow an expired target to execute.
+  Driver stalled; Bus bus;
+  assert(stalled.submit_operator_normal("x",1,83,100,true) && stalled.begin());
+  assert(stalled.submit_operator_normal("x",2,40,15099,true));
+  stalled.supervise(15100,true);
+  stalled.read(std::vector<uint16_t>(10,0),15101);
+  bus.drain(stalled,15102);
+  assert(stalled.state()=="NATIVE" && bus.writes.empty());
+  // A locally unsafe previously dispatched word cancels the queued delta.
+  assert(d.submit("p",18,115,30105,true,true));
+  b.step(d,30106);
+  assert(d.submit("p",19,50,30107,true,true));
+  assert(d.unverified_word()==115 && d.confirmed()==80);
+  const auto writes=d.reg_attempt(4);
+  d.supervise(30108,false);
+  assert(!d.submit("p",20,0,30109,true,true));
+  b.drain(d,30110);
+  assert(d.state()=="NATIVE" && d.reg_attempt(4)==writes);
+}
+static void mismatch_evidence() {
+  for (int reg : {1100,1101,1104,1105,1109}) {
+    Driver d; Bus b;
+    assert(d.submit_operator_normal("p",1,115,100,true));
+    b.drain(d,101);
+    assert(d.submit_operator_normal("p",2,115,105,true) && d.begin());
+    assert(d.submit_operator_normal("p",3,80,106,true));
+    auto values=block(115);
+    const auto expected=reg==1101 ? 60 : values[reg-1100];
+    const uint16_t wrong=reg==1109 ? 80 : 0;
+    values[reg-1100]=wrong;
+    b.regs[reg]=wrong;
+    d.read(values,107);
+    assert(d.stopping() && std::string(d.stop_reason())=="READBACK_MISMATCH");
+    assert(d.mismatch_register()==reg && d.mismatch_expected()==expected && d.mismatch_actual()==wrong);
+    b.drain(d,108);
+    assert(d.state()=="NATIVE" && d.reg_attempt(4)==2 && d.reg_attempt(0)==(reg==1100 ? 1u : 2u));
+    assert(d.release("p",4) && d.mismatch_register()==reg);
+    assert(d.submit_operator_normal("p",5,0,109,true) && !d.mismatch_register());
+  }
+  Driver d; Bus b;
+  assert(d.submit("p",1,-115,100,true,true));
+  b.drain(d,101);
+  assert(d.submit("p",2,-100,102,true,true));
+  b.step(d,103);
+  assert(d.submit("p",3,-80,104,true,true));
+  b.regs[1109]=uint16_t(-80);
+  b.drain(d,105);
+  assert(d.state()=="NATIVE" && d.mismatch_register()==1109);
+  assert(d.mismatch_expected()==uint16_t(-100) && d.mismatch_actual()==uint16_t(-80));
+  assert(d.reg_attempt(4)==3); // no replay after unconfirmed FC03
+}
+static void active_lease_boundary() {
+  // Incoming command beats the next supervise() callback by up to one tick.
+  for (int target : {0, 40, 80, 115, -80}) {
+    Driver d; Bus b;
+    assert(d.submit_operator_normal("p",1,80,100,true));
+    b.drain(d,101);
+    const auto last_valid=100+LEASE_MS-1;
+    assert(d.submit_operator_normal("p",2,80,last_valid,true));
+    b.drain(d,last_valid);
+    assert(d.state()=="ACTIVE" && d.lease_at()==last_valid);
+    const auto deadline=last_valid+LEASE_MS;
+    const auto writes=b.writes.size();
+    assert(!d.submit_operator_normal("p",3,target,deadline,true));
+    assert(d.stopping() && std::string(d.stop_reason())=="CONTROLLER_LEASE_EXPIRED");
+    assert(d.sequence()==2 && d.wanted()==80 && d.lease_at()==last_valid);
+    d.supervise(deadline+1,true);
+    b.drain(d,deadline+2);
+    assert(d.state()=="NATIVE" && b.writes.size()==writes+1);
+    assert(b.writes.back()==std::make_pair(1100,0));
+    assert(!d.submit_operator_normal("p",3,target,deadline+3,true));
+    assert(d.release("p",3));
+  }
+}
 int main(){
+  active_lease_boundary();
+  pending_reductions();
+  mismatch_evidence();
   Driver d; Bus b;
   assert(!d.submit("owner",1,-100,100,false,true));
   assert(!d.submit("owner",1,-100,100,true,false));
@@ -37,9 +190,9 @@ int main(){
   }
   assert(b.writes.size()==n);
   assert(d.reg_attempt(0)==1 && d.reg_ack(0)==1);
-  assert(d.submit("owner",102,100,1000,true,true));b.drain(d,1000);
+  assert(d.submit("owner",102,100,10500,true,true));b.drain(d,10500);
   assert(d.confirmed()==100 && b.writes.size()==n+2);
-  assert(d.submit("owner",103,0,2000,true,true));b.drain(d,2000);
+  assert(d.submit("owner",103,0,20500,true,true));b.drain(d,20500);
   assert(d.confirmed()==0 && b.writes.size()==n+3);
   assert(d.submit("owner",104,0,30100,true,true));b.drain(d,30100);
   assert(b.writes.back()==std::make_pair(1101,60));
@@ -85,6 +238,8 @@ int main(){
   assert(apply(-200)==1); assert(apply(-150)==1);
   assert(apply(100)==2); assert(apply(200)==1);
   assert(apply(0)==1);
+  time=10000; assert(apply(0)==0);
+  time=20000; assert(apply(0)==0);
   time=30200; assert(apply(0)==1);
   assert(trace.last_sent_reg()==1101 && trace.last_sent_value()==60);
   auto before=wire.writes.size();
@@ -150,7 +305,7 @@ int main(){
     if (slow.pending_renewal_available(at)) {
       auto writes=slow_bus.writes.size();
       assert(!slow.submit_operator_normal("foreign",sequence+1,-32,at,true));
-      assert(!slow.submit_operator_normal("slow",sequence+1,-31,at,true));
+      assert(!slow.submit_operator_normal("slow",sequence+1,-33,at,true));
       assert(!slow.submit_operator_normal("slow",sequence+1,-32,at,false));
       assert(slow.submit_operator_normal("slow",++sequence,-32,at,true));
       assert(slow_bus.writes.size()==writes);
