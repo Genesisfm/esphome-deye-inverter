@@ -119,6 +119,24 @@ int main(){
   assert(interrupted.begin()); interrupted.supervise(110,false);
   interrupted.read(std::vector<uint16_t>(10,0),120); interruption.drain(interrupted,120);
   assert(interrupted.state()=="NATIVE" && interruption.writes.empty());
+  // Normal EMS permission is carried by SET_NORMAL, not stored at boot.
+  Driver operator_driver; Bus operator_bus;
+  assert(!operator_driver.operator_normal_owner());
+  assert(!operator_driver.submit_operator_normal("op",1,-30,100,false));
+  assert(operator_driver.submit_operator_normal("op",1,-30,100,true));
+  assert(operator_driver.operator_normal_owner());
+  operator_bus.drain(operator_driver,101);
+  assert(operator_driver.confirmed()==-30);
+  assert(!operator_driver.submit_operator_normal("foreign",2,30,200,true));
+  assert(operator_driver.submit_operator_normal("op",2,30,200,true));
+  operator_bus.drain(operator_driver,201);
+  assert(operator_driver.confirmed()==30);
+  operator_driver.supervise(200+LEASE_MS,true);
+  operator_bus.drain(operator_driver,200+LEASE_MS);
+  assert(operator_driver.state()=="NATIVE" && operator_driver.mode()==0);
+  assert(operator_driver.release("op",3));
+  assert(!operator_driver.operator_normal_owner());
+  Driver restarted; assert(!restarted.operator_normal_owner());
   Driver uncertainty; assert(uncertainty.stop("durable",1));
   assert(uncertainty.begin()); uncertainty.failed();
   assert(uncertainty.state()=="UNCERTAIN" && !uncertainty.release("durable",2));
