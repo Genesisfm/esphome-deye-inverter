@@ -29,14 +29,20 @@ class Driver {
       return false;
     if (!owner_.empty() && (owner_!=owner || seq<=seq_)) return false;
     if (busy()) {
-      // A fresh admitted normal cycle can renew only this exact in-flight
-      // target after actual register progress. No queue edits or retries.
-      if (!qualified || supervised_charge || owner_!=owner || word!=wanted_ ||
-          !pending_renewal_available(now)) return false;
-      seq_=seq; renew_lease(now); return true;
+      if (!qualified || supervised_charge || owner_!=owner) return false;
+      const bool renew=pending_renewal_available(now);
+      if (word!=wanted_) {
+        if (!pending_reduction_available(now) ||
+            (wanted_>0 ? (word<0 || word>=wanted_) : (word>0 || word<=wanted_))) return false;
+        reduce_pending(word);
+      } else if (!renew) return false;
+      seq_=seq;
+      if (renew) renew_lease(now);  // a smaller word alone is never progress
+      return true;
     }
     if (owner_.empty()) {
       owner_=owner; seq_=seq; wanted_=word; renew_lease(now); stop_reason_="NONE";
+      mismatch_register_=mismatch_expected_=mismatch_actual_=0;
       queue_.push_back({1100,0,10,false,false});
       state_="ENTERING"; return true;
     }
@@ -63,9 +69,20 @@ class Driver {
   }
   bool operator_normal_owner() const { return operator_normal_owner_; }
   bool pending_renewal_available(uint64_t now) const {
-    return busy() && !stopping_ && !fault_ && (state_=="ENTERING" || state_=="APPLYING") &&
-           now>=lease_at_ && now-lease_at_<LEASE_MS && progress()>lease_progress_;
+    return pending_live(now) && progress()>lease_progress_;
   }
+  bool pending_reduction_available(uint64_t now) const {
+    return pending_live(now) && wanted_!=0;
+  }
+  // An old FC16 already handed to the bus remains a possible physical
+  // command through its individual FC03. Keep checking its local bounds.
+  int unverified_word() const {
+    const Op p=op();
+    return p.reg==1109 && (inflight_ || p.check) ? decode(p.value) : confirmed_;
+  }
+  uint16_t mismatch_register() const { return mismatch_register_; }
+  uint16_t mismatch_expected() const { return mismatch_expected_; }
+  uint16_t mismatch_actual() const { return mismatch_actual_; }
   const char *stop_reason() const { return stop_reason_; }
   bool stop(const std::string &owner,int seq) {
     if (owner.empty() || owner.size()>64 || seq<=0 ||
@@ -95,7 +112,10 @@ class Driver {
   Op op() const { return inflight_ ? current_ : queue_.empty() ? Op{} : queue_.front(); }
   bool begin() {
     if (!ready()) return false;
-    current_=queue_.front(); queue_.pop_front(); inflight_=true; return true;
+    current_=queue_.front(); queue_.pop_front(); inflight_=true;
+    // Keep an already issued block read tied to its original target.
+    if (current_.count==10 && current_.check) current_.value=encode(wanted_);
+    return true;
   }
   void failed() {
     if (!inflight_) return;
@@ -135,9 +155,12 @@ class Driver {
       mode_=values[0]; mode_at_=now;
       if (stopping_) { stop_from_mode(); return; }
       if (p.check) {
-        if(mode_!=1 || values[1]==0 || values[1]>WATCHDOG_S || values[4]!=1 ||
-            values[5]!=2 || values[9]!=encode(wanted_)) { fault_=true;request_stop("READBACK_MISMATCH");return; }
-        confirmed_=wanted_; ++verified_reads_; finish(); return;
+        if (mismatch(1100,1,mode_) || mismatch(1101,WATCHDOG_S,values[1]) ||
+            mismatch(1104,1,values[4]) || mismatch(1105,2,values[5]) ||
+            mismatch(1109,p.value,values[9])) {
+          fault_=true; request_stop("READBACK_MISMATCH"); return;
+        }
+        confirmed_=decode(p.value); ++verified_reads_; finish(); return;
       }
       if (mode_!=0) { fault_=true; stop_reason_="FOREIGN_MODE"; state_="UNCERTAIN"; queue_.clear(); return; }
       // Stage from fresh words, not cached HA states. Activation last,
@@ -155,14 +178,13 @@ class Driver {
     const uint16_t raw=values[0];
     if (p.reg==1100) { mode_=raw; mode_at_=now; }
     if (stopping_ && !p.check) { stop_from_mode(); return; }
-    const bool match=p.reg==1101 && p.check ? raw>0 && raw<=p.value : raw==p.value;
-    if (!p.check || !match) {
+    if (!p.check || mismatch(p.reg,p.value,raw)) {
       fault_=true;
       if (stopping_) { queue_.clear(); state_="UNCERTAIN"; }
       else request_stop("READBACK_MISMATCH");
       return;
     }
-    if (p.reg==1109) confirmed_=raw>=32768 ? int(raw)-65536 : int(raw);
+    if (p.reg==1109) confirmed_=decode(raw);
     ++verified_reads_;
     finish();
   }
@@ -184,6 +206,40 @@ class Driver {
     return -1;
   }
   static uint16_t encode(int word){return uint16_t(word);}
+  static int decode(uint16_t raw) { return raw>=32768 ? int(raw)-65536 : int(raw); }
+  bool pending_live(uint64_t now) const {
+    return busy() && !stopping_ && !fault_ && (state_=="ENTERING" || state_=="APPLYING") &&
+           now>=lease_at_ && now-lease_at_<LEASE_MS;
+  }
+  bool mismatch(uint16_t reg,uint16_t expected,uint16_t actual) {
+    if (reg==1101 ? (actual>0 && actual<=expected) : actual==expected) return false;
+    if (!mismatch_register_) {
+      mismatch_register_=reg; mismatch_expected_=expected; mismatch_actual_=actual;
+    }
+    return true;
+  }
+  void reduce_pending(int word) {
+    wanted_=word;
+    // Before the initial native snapshot has returned, staging will use wanted_.
+    if (op().count==10 && !op().check) return;
+    int before=unverified_word();
+    for (auto it=queue_.begin(); it!=queue_.end(); ++it) {
+      if (it->reg!=1109) continue;
+      if (it->write && it->value!=0) {
+        // Only an unstarted final FC16+FC03 pair can be replaced. Retain
+        // any preceding zero stage, including on a direction reversal.
+        if (word==before) queue_.erase(it,it+2);
+        else it->value=(it+1)->value=encode(word);
+        return;
+      }
+      before=decode(it->value);
+    }
+    // A started command must still verify against its original value.
+    // Replace the queued final check, or append after an in-flight one.
+    if (!queue_.empty()) queue_.pop_back();
+    pair(1109,encode(word));
+    queue_.push_back({1100,0,10,false,true});
+  }
   void pair(uint16_t reg,uint16_t value) {
     queue_.push_back({reg,value,1,true,false});
     queue_.push_back({reg,value,1,false,true});
@@ -222,6 +278,7 @@ class Driver {
   std::string owner_,state_{"IDLE"};
   int seq_{},wanted_{},confirmed_{};
   uint16_t mode_{65535},last_sent_reg_{},last_sent_value_{};
+  uint16_t mismatch_register_{},mismatch_expected_{},mismatch_actual_{};
   uint64_t lease_at_{},watchdog_at_{},mode_at_{},ack_writes_{},uncertain_writes_{},verified_reads_{};
 };
 } // namespace ems_remote_power

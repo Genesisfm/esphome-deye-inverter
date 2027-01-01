@@ -132,4 +132,34 @@ The authenticated EMS can now carry explicit normal permission in the existing c
 
 ## Normal pending transaction renewal (#388)
 
-The 15 s lease is unchanged. Normal SET for the exact existing owner/word with a new sequence can renew during ENTERING or APPLYING when ACK/verified-read progress has increased since the last admitted cycle and the lease is still valid. No queue edits, repeat writes or new RTU reads. EMS revalidates the normal target using the same controller cycle; local health still bounds wanted and confirmed words. Legacy supervised charge cannot renew. Lack of progress, expiry and local fault still stop; the RAM-only status exposes `pending_renewal_available` and `stop_reason`. This addresses the field trace on 1 January 2027 where normal staging took longer than the original first lease. No new physical qualification or test.
+The 15 s lease is unchanged. Normal SET for the exact existing owner/word with a new sequence can renew during ENTERING or APPLYING when ACK/verified-read progress has increased since the last admitted cycle and the lease is still valid. A same-target renewal leaves the queue untouched. EMS revalidates the normal target using the same controller cycle; local health still bounds wanted and confirmed words. Legacy supervised charge cannot renew. Lack of progress, expiry and local fault still stop; the RAM-only status exposes `pending_renewal_available` and `stop_reason`. This addresses the field trace on 1 January 2027 where normal staging took longer than the original first lease. No new physical qualification or test.
+
+## Paired V128 real-time reductions and readback evidence
+
+An authenticated normal SET or SET_NORMAL can lower the magnitude of an
+ENTERING or APPLYING target in its current direction down to zero. The
+existing boot, exclusive owner, increasing sequence, local safety and live
+15 s lease checks still apply. The status field `pending_reduction_available`
+allows a compatible controller to distinguish this from the older exact-word
+renewal. A reduction with no new ACK or verified read leaves the current
+lease deadline unchanged. A higher target or reversal must wait for ACTIVE
+or use the existing safe stop path as appropriate. Never treat a lower request
+as proof that a physically unsafe old word has already been replaced.
+
+Before dispatch, the receiver coalesces the final 1109 pair while retaining
+any required zero stage. Once dispatched, the original value is checked against
+its own FC03 before the smaller delta. A block check already in flight is
+similarly bound to its old target. Local limits apply to the requested word,
+the last confirmed word and any started 1109 command still awaiting readback
+(`unverified_word`, signed, otherwise the confirmed word). STOP and loss of
+local health or authority cancel queued changes. Watchdog scheduling and the
+60 s setting are unchanged. The supervised scope has no reduction permission.
+
+The first FC03 mismatch is retained through STOP and RELEASE until a fresh
+entry. `mismatch_register` is zero when absent. `mismatch_expected` and
+`mismatch_actual` are raw unsigned register values. For 1101, expected is
+the upper bound and the valid range is 1 through 60. These diagnostics reuse
+the transaction's reads. An unexpected 1100 value of zero shows loss of
+Remote mode without attributing it to a particular cause. There is no new
+Grid Side operation or qualification. Update both existing package and
+component refs together after verified native handoff. No new settings.
