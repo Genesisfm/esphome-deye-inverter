@@ -136,7 +136,7 @@ int main(){
   assert(operator_driver.state()=="NATIVE" && operator_driver.mode()==0);
   assert(operator_driver.release("op",3));
   assert(!operator_driver.operator_normal_owner());
-  Driver restarted; assert(!restarted.operator_normal_owner());
+  Driver operator_restarted; assert(!operator_restarted.operator_normal_owner());
   Driver uncertainty; assert(uncertainty.stop("durable",1));
   assert(uncertainty.begin()); uncertainty.failed();
   assert(uncertainty.state()=="UNCERTAIN" && !uncertainty.release("durable",2));
