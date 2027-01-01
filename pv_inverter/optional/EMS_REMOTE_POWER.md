@@ -1,8 +1,7 @@
 # Remote battery power receiver — #388, work package B
 
-Normal controller transport, not a commissioning mode. Default disabled;
-do not set the qualification substitution on a deployed inverter based on
-CI. Use the existing native bundle, stock Modbus client and secured HA API.
+Normal controller transport, not a commissioning mode. No autonomous activation at boot;
+do not infer physical qualification from CI. Use the existing native bundle, stock Modbus client and secured HA API.
 The companion EMS must hold the exclusive durable owner before dispatch.
 
 Deye three-phase map p41 describes battery-side power strategy (1104=1,
@@ -33,7 +32,7 @@ For the future paired installation: keep the current native bundle and
 local device parameters. Add optional/ems_remote_power.yaml to that same
 package file list; point external_components at the same reviewed repository/commit,
 path components, and select ems_remote_power only. Do not add
-a second hub or old remote_m1e. Keep ems_remote_power_qualified false.
+a second hub or old remote_m1e. Keep ems_remote_power_qualified and ems_remote_power_supervised_charge false for EMS-managed authorization.
 The CI fixture compiles this exact pairing with the local external component. Keep the
 old working EMS/firmware together until verified native and no pending owner;
 save both configurations. No firmware update is a stop or rollback proof.
@@ -126,3 +125,7 @@ without any new Modbus request. No firmware upload by B.1.
 ## Separate supervised charge authorization
 
 `ems_remote_power_supervised_charge` defaults to false. It is mutually exclusive with `ems_remote_power_qualified` and is not physical qualification. The existing authenticated API and same normal driver allow one negative target (-33..-1) on an unused boot, no renewals or further SET, and the original local lease and negative recovery path. Status reports the distinct scope and whether it is still available. No extra reads or diagnostic writes. An independently assessed on-site safety envelope and compatible boot-bound EMS permission are required before any physical use; the candidate 495 W command cap is not a guaranteed physical limit. Neither enable on upgrade nor infer full release from this permission.
+
+## Normal EMS operator permission (#388)
+
+The authenticated EMS can now carry explicit normal permission in the existing command action as `SET_NORMAL`, with exactly the same boot, durable owner, sequence, signed word, local health check, register driver and lease. No extra Modbus request, arming timer or persistent ESP permission. The optional module advertises `ems_release_supported` (false if legacy supervised charge is configured); `operator_normal_owner` identifies an accepted RAM owner, not proof of physical effect. Legacy `qualified` remains unchanged and is not fabricated. With both legacy substitutions false, old SET remains rejected; only the explicit normal operation can start. Negative STOP/OBSERVE/RELEASE remain available for durable recovery even after a receiver reboot; no positive replay. The existing physical qualification requirements remain installation-specific; permission is not proof of qualification. Robert confirmed the prior charging, physical limits and autonomous fallback tests on 2027-01-01; this is owner attestation, not new independent measured evidence. Use the paired EMS release after the installation's assessment, not on unrelated unassessed inverters. Restrict access to the existing HA/ESPHome API. No new YAML settings are needed: update both package/component refs to the reviewed compatible ESP commit while retaining local settings. No hardware upload or physical test by this change.
