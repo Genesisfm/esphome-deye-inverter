@@ -73,6 +73,8 @@ api:
               root["qualified"]=full;
               root["ems_release_supported"]=!bool(${ems_remote_power_supervised_charge});
               root["operator_normal_owner"]=d.operator_normal_owner();
+              root["pending_renewal_available"]=(full || d.operator_normal_owner()) && d.pending_renewal_available(millis_64());
+              root["stop_reason"]=d.stop_reason();
               root["supervised_charge"]=scoped;
               root["supervised_charge_available"]=scoped && d.owner().empty() && d.sequence()==0 && d.state()=="IDLE";
               root["boot"]=std::to_string(id(ems_native_boot));
@@ -119,9 +121,9 @@ api:
               if (id(ems_native_boot) && std::string(expected_boot.c_str(),expected_boot.size())==std::to_string(id(ems_native_boot))) {
                 if (k=="SET_NORMAL" && operator_release)
                   accepted=d.submit_operator_normal(o,sequence,word,millis_64(),
-                      id(ems_power_local_ok) && id(ems_power_local_ok)(word));
+                      id(ems_power_local_ok) && id(ems_power_local_ok)(word) && id(ems_power_local_ok)(d.confirmed()));
                 else if (k=="SET" && (full || scoped)) accepted=d.submit(o,sequence,word,millis_64(),full,
-                    id(ems_power_local_ok) && id(ems_power_local_ok)(word),scoped);
+                    id(ems_power_local_ok) && id(ems_power_local_ok)(word) && id(ems_power_local_ok)(d.confirmed()),scoped);
                 else if (k=="STOP" && (full || scoped || operator_release)) accepted=d.stop(o,sequence);
                 else if (k=="OBSERVE" && (full || scoped || operator_release)) accepted=d.observe_native(o,sequence);
                 else if (k=="RELEASE" && (full || scoped || operator_release)) accepted=d.release(o,sequence);
