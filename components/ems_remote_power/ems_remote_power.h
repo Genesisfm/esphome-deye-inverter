@@ -24,17 +24,24 @@ class Driver {
     // The existing lease is not renewable in this scope. Any prior command
     // consumes this boot; no repeat on recovery, delayed frames or restart of EMS.
     if (qualified==supervised_charge || !healthy || owner.empty() || owner.size()>64 ||
-        seq<=seq_ || word < -1000 || word>1000 || busy() || stopping_ || fault_) return false;
+        seq<=seq_ || word < -1000 || word>1000 || stopping_ || fault_) return false;
     if (supervised_charge && (!owner_.empty() || seq_!=0 || word>=0 || word < -SUPERVISED_MAX_WORD))
       return false;
     if (!owner_.empty() && (owner_!=owner || seq<=seq_)) return false;
+    if (busy()) {
+      // A fresh admitted normal cycle can renew only this exact in-flight
+      // target after actual register progress. No queue edits or retries.
+      if (!qualified || supervised_charge || owner_!=owner || word!=wanted_ ||
+          !pending_renewal_available(now)) return false;
+      seq_=seq; renew_lease(now); return true;
+    }
     if (owner_.empty()) {
-      owner_=owner; seq_=seq; wanted_=word; lease_at_=now;
+      owner_=owner; seq_=seq; wanted_=word; renew_lease(now); stop_reason_="NONE";
       queue_.push_back({1100,0,10,false,false});
       state_="ENTERING"; return true;
     }
     if (state_!="ACTIVE") return false;
-    seq_=seq; wanted_=word; lease_at_=now;
+    seq_=seq; wanted_=word; renew_lease(now);
     // Across quarters, an unchanged target is not a Modbus setpoint.
     if (word!=confirmed_) {
       if ((word<0 && confirmed_>0) || (word>0 && confirmed_<0)) pair(1109,0);
@@ -55,12 +62,17 @@ class Driver {
     return true;
   }
   bool operator_normal_owner() const { return operator_normal_owner_; }
+  bool pending_renewal_available(uint64_t now) const {
+    return busy() && !stopping_ && !fault_ && (state_=="ENTERING" || state_=="APPLYING") &&
+           now>=lease_at_ && now-lease_at_<LEASE_MS && progress()>lease_progress_;
+  }
+  const char *stop_reason() const { return stop_reason_; }
   bool stop(const std::string &owner,int seq) {
     if (owner.empty() || owner.size()>64 || seq<=0 ||
         (seq<=seq_ || (!owner_.empty() && owner_!=owner))) return false;
     if (state_=="UNCERTAIN" || stopping_) return false;
     if (owner_.empty()) { owner_=owner; activation_may_have_sent_=true; } // explicit durable-owner recovery after boot
-    seq_=seq; request_stop(); return true;
+    seq_=seq; request_stop("COMMAND_STOP"); return true;
   }
   bool observe_native(const std::string &owner,int seq) {
     if(owner_!=owner || seq<=seq_ || busy() || state_!="NATIVE" || mode_!=0) return false;
@@ -75,7 +87,8 @@ class Driver {
   // cycle must both remain valid. No positive replays after loss.
   void supervise(uint64_t now,bool healthy) {
     if (!owner_.empty() && !stopping_ && state_!="NATIVE" && state_!="UNCERTAIN" &&
-        (!healthy || now<lease_at_ || now-lease_at_>=LEASE_MS)) request_stop();
+        (!healthy || now<lease_at_ || now-lease_at_>=LEASE_MS))
+      request_stop(!healthy?"LOCAL_HEALTH":"CONTROLLER_LEASE_EXPIRED");
   }
   bool ready() const { return !inflight_ && !queue_.empty(); }
   bool busy() const { return inflight_ || !queue_.empty(); }
@@ -90,7 +103,7 @@ class Driver {
     inflight_=false;
     if (stopping_ && !stop_started_) { start_stop(); return; }
     if (stopping_) { queue_.clear(); state_="UNCERTAIN"; fault_=true; return; }
-    fault_=true; request_stop();
+    fault_=true; request_stop("MODBUS_FAILED");
   }
   void sent() {
     if(inflight_ && current_.write) {
@@ -123,10 +136,10 @@ class Driver {
       if (stopping_) { stop_from_mode(); return; }
       if (p.check) {
         if(mode_!=1 || values[1]==0 || values[1]>WATCHDOG_S || values[4]!=1 ||
-            values[5]!=2 || values[9]!=encode(wanted_)) { fault_=true;request_stop();return; }
+            values[5]!=2 || values[9]!=encode(wanted_)) { fault_=true;request_stop("READBACK_MISMATCH");return; }
         confirmed_=wanted_; ++verified_reads_; finish(); return;
       }
-      if (mode_!=0) { fault_=true; state_="UNCERTAIN"; queue_.clear(); return; }
+      if (mode_!=0) { fault_=true; stop_reason_="FOREIGN_MODE"; state_="UNCERTAIN"; queue_.clear(); return; }
       // Stage from fresh words, not cached HA states. Activation last,
       // and the first nonzero command strictly after 1100=1 readback.
       if (values[1]!=WATCHDOG_S) pair(1101,WATCHDOG_S);
@@ -146,7 +159,7 @@ class Driver {
     if (!p.check || !match) {
       fault_=true;
       if (stopping_) { queue_.clear(); state_="UNCERTAIN"; }
-      else request_stop();
+      else request_stop("READBACK_MISMATCH");
       return;
     }
     if (p.reg==1109) confirmed_=raw>=32768 ? int(raw)-65536 : int(raw);
@@ -175,8 +188,11 @@ class Driver {
     queue_.push_back({reg,value,1,true,false});
     queue_.push_back({reg,value,1,false,true});
   }
-  void request_stop() {
+  uint64_t progress() const { return ack_writes_+verified_reads_; }
+  void renew_lease(uint64_t now) { lease_at_=now; lease_progress_=progress(); }
+  void request_stop(const char *reason) {
     if (state_=="UNCERTAIN" || stopping_) return;
+    stop_reason_=reason;
     stopping_=true; stop_started_=false; state_="STOPPING"; queue_.clear();
     if (!inflight_) start_stop();
   }
@@ -200,6 +216,8 @@ class Driver {
   std::deque<Op> queue_;
   Op current_{};
   bool operator_normal_owner_{};
+  const char *stop_reason_{"NONE"};
+  uint64_t lease_progress_{};
   bool inflight_{},stopping_{},stop_started_{},fault_{},activation_may_have_sent_{};
   std::string owner_,state_{"IDLE"};
   int seq_{},wanted_{},confirmed_{};
