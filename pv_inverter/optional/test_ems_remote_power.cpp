@@ -7,16 +7,17 @@ using namespace ems_remote_power;
 struct Bus {
   std::map<int,uint16_t> regs{{1100,0},{1101,65535},{1104,0},{1105,2},{1109,123}};
   std::vector<std::pair<int,int>> writes;
-  void drain(Driver &d,uint64_t now) {
-    for(int n=0; d.ready() && n<30; ++n) {
-      auto op=d.op(); assert(d.begin());
-      if(op.write) {d.sent();regs[op.reg]=op.value; writes.emplace_back(op.reg,op.value);d.written(now);}
-      else {
-        std::vector<uint16_t> vals;
-        for(int i=0;i<op.count;i++) vals.push_back(regs[op.reg+i]);
-        d.read(vals,now);
-      }
+  void step(Driver &d,uint64_t now) {
+    auto op=d.op(); assert(d.begin());
+    if(op.write) {d.sent();regs[op.reg]=op.value; writes.emplace_back(op.reg,op.value);d.written(now);}
+    else {
+      std::vector<uint16_t> vals;
+      for(int i=0;i<op.count;i++) vals.push_back(regs[op.reg+i]);
+      d.read(vals,now);
     }
+  }
+  void drain(Driver &d,uint64_t now) {
+    for(int n=0; d.ready() && n<30; ++n) step(d,now);
     assert(!d.busy());
   }
 };
@@ -137,6 +138,39 @@ int main(){
   assert(operator_driver.release("op",3));
   assert(!operator_driver.operator_normal_owner());
   Driver operator_restarted; assert(!operator_restarted.operator_normal_owner());
+  // Field trace #388: staging takes longer than one lease. Fresh identical
+  // admitted cycles keep local authority only while real operations progress.
+  Driver slow; Bus slow_bus; int sequence=1; uint64_t at=100;
+  assert(slow.submit_operator_normal("slow",sequence,-32,at,true));
+  assert(!slow.pending_renewal_available(at+100));
+  for (int n=0; slow.ready() && n<30; ++n) {
+    at+=3000;
+    slow.supervise(at,true); assert(!slow.stopping());
+    slow_bus.step(slow,at);
+    if (slow.pending_renewal_available(at)) {
+      auto writes=slow_bus.writes.size();
+      assert(!slow.submit_operator_normal("foreign",sequence+1,-32,at,true));
+      assert(!slow.submit_operator_normal("slow",sequence+1,-31,at,true));
+      assert(!slow.submit_operator_normal("slow",sequence+1,-32,at,false));
+      assert(slow.submit_operator_normal("slow",++sequence,-32,at,true));
+      assert(slow_bus.writes.size()==writes);
+      assert(!slow.pending_renewal_available(at));
+      assert(!slow.submit_operator_normal("slow",sequence+1,-32,at,true));
+    }
+  }
+  assert(at>100+LEASE_MS && slow.state()=="ACTIVE" && slow.confirmed()==-32);
+  assert(slow.reg_attempt(0)==1 && slow.reg_attempt(4)==2); // zero stage + target, no repeated activation
+  slow.supervise(slow.lease_at()+LEASE_MS,true); slow_bus.drain(slow,at+LEASE_MS);
+  assert(slow.state()=="NATIVE" && std::string(slow.stop_reason())=="CONTROLLER_LEASE_EXPIRED");
+  Driver stalled; Bus stalled_bus;
+  assert(stalled.submit_operator_normal("stalled",1,-32,100,true));
+  stalled_bus.step(stalled,110); stalled_bus.step(stalled,120);
+  assert(stalled.pending_renewal_available(121));
+  assert(stalled.submit_operator_normal("stalled",2,-32,121,true));
+  assert(!stalled.submit_operator_normal("stalled",3,-32,122,true));
+  assert(!stalled.submit_operator_normal("stalled",3,-32,121+LEASE_MS,true));
+  stalled.supervise(121+LEASE_MS,true); stalled_bus.drain(stalled,121+LEASE_MS);
+  assert(stalled.state()=="NATIVE" && stalled.mode()==0);
   Driver uncertainty; assert(uncertainty.stop("durable",1));
   assert(uncertainty.begin()); uncertainty.failed();
   assert(uncertainty.state()=="UNCERTAIN" && !uncertainty.release("durable",2));
