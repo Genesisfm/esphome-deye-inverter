@@ -130,6 +130,17 @@ without any new Modbus request. No firmware upload by B.1.
 
 The authenticated EMS can now carry explicit normal permission in the existing command action as `SET_NORMAL`, with exactly the same boot, durable owner, sequence, signed word, local health check, register driver and lease. No extra Modbus request, arming timer or persistent ESP permission. The optional module advertises `ems_release_supported` (false if legacy supervised charge is configured); `operator_normal_owner` identifies an accepted RAM owner, not proof of physical effect. Legacy `qualified` remains unchanged and is not fabricated. With both legacy substitutions false, old SET remains rejected; only the explicit normal operation can start. Negative STOP/OBSERVE/RELEASE remain available for durable recovery even after a receiver reboot; no positive replay. The existing physical qualification requirements remain installation-specific; permission is not proof of qualification. Robert confirmed the prior charging, physical limits and autonomous fallback tests on 2027-01-01; this is owner attestation, not new independent measured evidence. Use the paired EMS release after the installation's assessment, not on unrelated unassessed inverters. Restrict access to the existing HA/ESPHome API. No new YAML settings are needed: update both package/component refs to the reviewed compatible ESP commit while retaining local settings. No hardware upload or physical test by this change.
 
+## Queued reduction (#588)
+
+The paired normal Battery Side owner advertises `queued_reduction_supported`.
+`REDUCE_QUEUED` consumes the next sequence only within that pending transaction.
+Both the confirmed output and any FC16 handed to the bus (through its FC03)
+must lie between zero and the new signed word at admission. Otherwise the
+driver starts its existing stop and declines the command. No ordinary SET
+fallback. A successful service reply is still pending until final readback.
+Existing local checks, owner, lease/progress, watchdog and transport apply.
+Software candidate only. No installation or hardware qualification implied.
+
 ## Normal pending transaction renewal (#388)
 
 The 15 s lease is unchanged. Normal SET for the exact existing owner/word with a new sequence can renew during ENTERING or APPLYING when ACK/verified-read progress has increased since the last admitted cycle and the lease is still valid. A same-target renewal leaves the queue untouched. EMS revalidates the normal target using the same controller cycle; local health still bounds wanted and confirmed words. Legacy supervised charge cannot renew. Lack of progress, expiry and local fault still stop; the RAM-only status exposes `pending_renewal_available` and `stop_reason`. This addresses the field trace on 1 January 2027 where normal staging took longer than the original first lease. No new physical qualification or test.
