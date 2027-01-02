@@ -24,6 +24,51 @@ struct Bus {
 static std::vector<uint16_t> block(int word) {
   return {1,59,0,0,1,2,0,0,0,uint16_t(word)};
 }
+static void queued_reduction() {
+  // #588: 329 W -> HOLD -> 355 W. Replace before FC16, including when
+  // the native snapshot or activation readback is still outstanding.
+  for (int step=0; step<=10; ++step) {
+    Driver d; Bus b;
+    assert(d.submit_operator_normal("p",480,-20,100,true));
+    for (int i=0; i<step; ++i) b.step(d,110+i);
+    assert(!d.reduce_queued("other",481,0,120,true));
+    assert(!d.reduce_queued("p",482,0,120,true));
+    assert(!d.reduce_queued("p",481,-21,120,true));
+    assert(!d.reduce_queued("p",481,1,120,true));
+    assert(d.reduce_queued("p",481,0,121,true));
+    b.drain(d,130);
+    assert(d.state()=="ACTIVE" && d.confirmed()==0);
+    assert(d.reg_ack(0)==1 && d.reg_ack(4)==1); // clear stale native 123 only
+    assert(d.submit_operator_normal("p",482,-22,140,true));
+    b.drain(d,150);
+    assert(d.confirmed()==-22 && d.reg_ack(0)==1 && d.reg_ack(4)==2);
+  }
+  for (int step : {0,1,2,3}) {
+    Driver d; Bus b;
+    assert(d.submit_operator_normal("p",1,0,100,true));
+    b.drain(d,101);
+    assert(d.submit_operator_normal("p",2,-20,102,true));
+    for (int i=0;i<step;++i) b.step(d,103+i);
+    if (!step) {
+      assert(d.reduce_queued("p",3,-10,110,true));
+      b.drain(d,111);
+      assert(d.confirmed()==-10 && d.reg_ack(4)==2);
+    } else {
+      // FC16 on bus, already verified or ACTIVE since EMS observation.
+      assert(!d.reduce_queued("p",3,0,110,true));
+      b.drain(d,111);
+      assert(d.state()=="NATIVE" && d.reg_ack(0)==2);
+    }
+  }
+  Driver d; Bus b;
+  assert(d.submit_operator_normal("p",1,-20,100,true));
+  assert(d.begin()); d.read(std::vector<uint16_t>(10,0),101);
+  while (d.ready() && d.op().reg!=1109) b.step(d,102);
+  assert(d.op().reg==1109);
+  assert(d.begin()); // handed off, even before sent()
+  assert(!d.reduce_queued("p",2,0,103,true));
+  assert(d.state()=="STOPPING");
+}
 static void pending_reductions() {
   // Shrink at every point of the real native-entry queue, including while
   // a write or the corresponding read has been handed to the Modbus client.
@@ -251,6 +296,7 @@ int main(){
   grid_zero_candidate();
   foreign_after_release_read_only_recovery();
   active_lease_boundary();
+  queued_reduction();
   pending_reductions();
   mismatch_evidence();
   Driver d; Bus b;
