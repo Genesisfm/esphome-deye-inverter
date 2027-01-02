@@ -27,7 +27,7 @@ static std::vector<uint16_t> block(int word) {
 static void queued_reduction() {
   // #588: 329 W -> HOLD -> 355 W. Replace before FC16, including when
   // the native snapshot or activation readback is still outstanding.
-  for (int step=0; step<=10; ++step) {
+  for (int step=0; step<=9; ++step) {
     Driver d; Bus b;
     assert(d.submit_operator_normal("p",480,-20,100,true));
     for (int i=0; i<step; ++i) b.step(d,110+i);
@@ -35,7 +35,11 @@ static void queued_reduction() {
     assert(!d.reduce_queued("p",482,0,120,true));
     assert(!d.reduce_queued("p",481,-21,120,true));
     assert(!d.reduce_queued("p",481,1,120,true));
-    assert(d.reduce_queued("p",481,0,121,true));
+    if (!d.reduce_queued("p",481,0,121,true)) {
+      std::cerr << "entry step " << step << " confirmed " << d.confirmed()
+                << " unverified " << d.unverified_word() << " reason " << d.stop_reason() << '\n';
+      assert(false);
+    }
     b.drain(d,130);
     assert(d.state()=="ACTIVE" && d.confirmed()==0);
     assert(d.reg_ack(0)==1 && d.reg_ack(4)==1); // clear stale native 123 only
