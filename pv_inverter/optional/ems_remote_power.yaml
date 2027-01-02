@@ -75,6 +75,7 @@ api:
               root["operator_normal_owner"]=d.operator_normal_owner();
               root["pending_renewal_available"]=(full || d.operator_normal_owner()) && d.pending_renewal_available(millis_64());
               root["pending_reduction_available"]=(full || d.operator_normal_owner()) && d.pending_reduction_available(millis_64());
+              root["foreign_native_observe_available"]=d.foreign_native_observe_available();
               root["mismatch_register"]=d.mismatch_register();
               root["mismatch_expected"]=d.mismatch_expected();
               root["mismatch_actual"]=d.mismatch_actual();

@@ -166,3 +166,6 @@ the transaction's reads. An unexpected 1100 value of zero shows loss of
 Remote mode without attributing it to a particular cause. There is no new
 Grid Side operation or qualification. Update both existing package and
 component refs together after verified native handoff. No new settings.
+
+## Native re-observation after an immediately preceding verified release (#388)
+If a normal new entry sees unexpected 1100=1 before its own activation, after a verified native release in the same receiver boot, the driver keeps FOREIGN_MODE and all positive operations blocked. The existing OBSERVE service can read 1100 again for the exact owner with a newer sequence, with no register write. Only FC03=0 returns NATIVE; the EMS must independently confirm fresh physical safety before RELEASE and calculate a new normal request. A persistent mode 1, any other unexpected mode, a cold foreign entry or an uncertain activation retains the fault; never write 1100=0 to a foreign owner. No lease, watchdog, local bound or configuration change. Read-only recovery is not proof of why the inverter reported mode 1.
