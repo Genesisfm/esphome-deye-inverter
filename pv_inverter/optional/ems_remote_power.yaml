@@ -112,6 +112,7 @@ api:
               root["grid_side_owner"]=d.grid_side_owner();
               root["control_side"]=d.control_side();
               root["pending_renewal_available"]=(full || d.operator_normal_owner()) && d.pending_renewal_available(millis_64());
+              root["queued_reduction_supported"]=!bool(${ems_remote_power_supervised_charge}) && d.operator_normal_owner() && !d.grid_side_owner();
               root["pending_reduction_available"]=(full || d.operator_normal_owner()) && d.pending_reduction_available(millis_64());
               root["foreign_native_observe_available"]=d.foreign_native_observe_available();
               root["mismatch_register"]=d.mismatch_register();
@@ -172,6 +173,8 @@ api:
                 };
                 if (k=="SET_NORMAL" && operator_release)
                   accepted=d.submit_operator_normal(o,sequence,word,millis_64(),healthy());
+                else if (k=="REDUCE_QUEUED" && operator_release)
+                  accepted=d.reduce_queued(o,sequence,word,millis_64(),healthy());
                 else if (k=="SET_GRID_ZERO" && operator_release)
                   accepted=d.submit_operator_grid_zero(o,sequence,word,millis_64(),
                       id(ems_power_grid_local_ok) && id(ems_power_grid_local_ok)());

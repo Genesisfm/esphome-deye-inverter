@@ -66,6 +66,22 @@ class Driver {
   }
   // Explicit normal authority via the authenticated EMS command, scoped to
   // this in-memory owner and the existing lease. Never restore on boot.
+  // A status sample cannot prove an FC16 is still queued when the service
+  // runs. Compare and replace synchronously in the existing bus owner.
+  bool reduce_queued(const std::string &owner,int seq,int word,uint64_t now,bool healthy) {
+    if (owner.empty() || owner!=owner_ || seq<=0 || seq-1!=seq_ ||
+        grid_side_ || !operator_normal_owner_ || stopping_ || fault_) return false;
+    if (wanted_>0 ? (word<0 || word>=wanted_) : (word>0 || word<=wanted_)) return false;
+    const auto covered=[word](int w) {
+      return word<0 ? word<=w && w<=0 : 0<=w && w<=word;
+    };
+    if (!healthy || !pending_reduction_available(now) ||
+        !covered(confirmed_) || !covered(unverified_word())) {
+      request_stop("QUEUED_REDUCTION_LOST");
+      return false;
+    }
+    return submit_operator_normal(owner,seq,word,now,healthy);
+  }
   bool submit_operator_normal(const std::string &owner,int seq,int word,uint64_t now,bool healthy) {
     if (!submit(owner,seq,word,now,true,healthy)) return false;
     operator_normal_owner_=true;
