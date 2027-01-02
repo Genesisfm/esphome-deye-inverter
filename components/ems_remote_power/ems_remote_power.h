@@ -19,11 +19,12 @@ struct Op {
 class Driver {
  public:
   bool submit(const std::string &owner, int seq, int word, uint64_t now,
-              bool qualified, bool healthy, bool supervised_charge=false) {
+              bool qualified, bool healthy, bool supervised_charge=false, bool grid_side=false) {
     // Separate one-shot authorization, never equivalent to full qualification.
     // The existing lease is not renewable in this scope. Any prior command
     // consumes this boot; no repeat on recovery, delayed frames or restart of EMS.
-    if (qualified==supervised_charge || !healthy || owner.empty() || owner.size()>64 ||
+    if (qualified==supervised_charge || !healthy || (grid_side && (!qualified || word!=0)) ||
+        (!owner_.empty() && grid_side_!=grid_side) || owner.empty() || owner.size()>64 ||
         seq<=seq_ || word < -1000 || word>1000 || stopping_ || fault_) return false;
     if (supervised_charge && (!owner_.empty() || seq_!=0 || word>=0 || word < -SUPERVISED_MAX_WORD))
       return false;
@@ -41,9 +42,9 @@ class Driver {
       return true;
     }
     if (owner_.empty()) {
-      owner_=owner; seq_=seq; wanted_=word; renew_lease(now); stop_reason_="NONE";
+      owner_=owner; grid_side_=grid_side; seq_=seq; wanted_=word; renew_lease(now); stop_reason_="NONE";
       mismatch_register_=mismatch_expected_=mismatch_actual_=0;
-      queue_.push_back({1100,0,10,false,false});
+      queue_.push_back({1100,0,block_count(),false,false});
       state_="ENTERING"; return true;
     }
     if (state_!="ACTIVE") return false;
@@ -59,7 +60,7 @@ class Driver {
     // Refresh only the watchdog, and only from a new, admitted normal
     // cycle. Exact physical refresh behavior is a qualification condition.
     if (now-watchdog_at_ >= uint64_t(WATCHDOG_S)*500) pair(1101,WATCHDOG_S);
-    queue_.push_back({1100,0,10,false,true});
+    queue_.push_back({1100,0,block_count(),false,true});
     state_="APPLYING";
     return true;
   }
@@ -70,6 +71,15 @@ class Driver {
     operator_normal_owner_=true;
     return true;
   }
+  // Zero NET candidate, not battery HOLD. One ordinary owner and lease.
+  // Never start at boot, never mix the two target domains for an owner.
+  bool submit_operator_grid_zero(const std::string &owner,int seq,int word,uint64_t now,bool healthy) {
+    if (!submit(owner,seq,word,now,true,healthy,false,true)) return false;
+    operator_normal_owner_=true;
+    return true;
+  }
+  bool grid_side_owner() const { return grid_side_; }
+  uint16_t control_side() const { return control_side_; }
   bool operator_normal_owner() const { return operator_normal_owner_; }
   bool pending_renewal_available(uint64_t now) const {
     return pending_live(now) && progress()>lease_progress_;
@@ -111,7 +121,7 @@ class Driver {
   }
   bool release(const std::string &owner,int seq) {
     if(owner_!=owner || seq<=seq_ || busy() || state_!="NATIVE" || mode_!=0) return false;
-    owner_.clear(); operator_normal_owner_=false; seq_=seq; wanted_=confirmed_=0; fault_=false; activation_may_have_sent_=false; released_native_=true; state_="IDLE"; return true;
+    owner_.clear(); operator_normal_owner_=false; grid_side_=false; seq_=seq; wanted_=confirmed_=0; fault_=false; activation_may_have_sent_=false; released_native_=true; state_="IDLE"; return true;
   }
   // Existing local health/heartbeat and a distinct current controller
   // cycle must both remain valid. No positive replays after loss.
@@ -127,7 +137,7 @@ class Driver {
     if (!ready()) return false;
     current_=queue_.front(); queue_.pop_front(); inflight_=true;
     // Keep an already issued block read tied to its original target.
-    if (current_.count==10 && current_.check) current_.value=encode(wanted_);
+    if (current_.count==block_count() && current_.check) current_.value=encode(wanted_);
     return true;
   }
   void failed() {
@@ -165,13 +175,14 @@ class Driver {
     if (!inflight_ || current_.write || values.size()!=current_.count) { failed(); return; }
     const Op p=current_; inflight_=false;
     if (stopping_ && !stop_started_) { start_stop(); return; }
-    if (p.count==10) {
-      mode_=values[0]; mode_at_=now;
+    if (p.count==block_count()) {
+      mode_=values[0]; mode_at_=now; control_side_=values[4];
       if (stopping_) { stop_from_mode(); return; }
       if (p.check) {
         if (mismatch(1100,1,mode_) || mismatch(1101,WATCHDOG_S,values[1]) ||
-            mismatch(1104,1,values[4]) || mismatch(1105,2,values[5]) ||
-            mismatch(1109,p.value,values[9])) {
+            mismatch(1104,grid_side_?2:1,values[4]) ||
+            (grid_side_ ? (mismatch(1106,0,values[6]) || mismatch(1111,0,values[11]))
+                        : (mismatch(1105,2,values[5]) || mismatch(1109,p.value,values[9])))) {
           fault_=true; request_stop("READBACK_MISMATCH"); return;
         }
         confirmed_=decode(p.value); ++verified_reads_; finish(); return;
@@ -181,12 +192,21 @@ class Driver {
       // and the first nonzero command strictly after 1100=1 readback.
       if (values[1]!=WATCHDOG_S) pair(1101,WATCHDOG_S);
       else watchdog_at_=now;
-      if (values[4]!=1) pair(1104,1);
-      if (values[5]!=2) pair(1105,2);
-      if (values[9]!=0) pair(1109,0);
+      if (grid_side_) {
+        // Candidate total-grid zero only; 1105 is a battery submode.
+        // Set parameters while Remote is confirmed off; activation last.
+        if (values[4]!=2) pair(1104,2);
+        if (values[6]!=0) pair(1106,0);
+        if (values[9]!=0) pair(1109,0); // leave no stale battery target
+        if (values[11]!=0) pair(1111,0);
+      } else {
+        if (values[4]!=1) pair(1104,1);
+        if (values[5]!=2) pair(1105,2);
+        if (values[9]!=0) pair(1109,0);
+      }
       pair(1100,1);
-      if (wanted_) pair(1109,encode(wanted_));
-      queue_.push_back({1100,0,10,false,true});
+      if (!grid_side_ && wanted_) pair(1109,encode(wanted_));
+      queue_.push_back({1100,0,block_count(),false,true});
       return;
     }
     const uint16_t raw=values[0];
@@ -219,10 +239,11 @@ class Driver {
   bool stopping()const{return stopping_;}
  private:
   static int reg_index(uint16_t r) {
-    const uint16_t regs[]={1100,1101,1104,1105,1109};
-    for(int i=0;i<5;++i) if(regs[i]==r) return i;
+    const uint16_t regs[]={1100,1101,1104,1105,1109,1106,1111};
+    for(int i=0;i<7;++i) if(regs[i]==r) return i;
     return -1;
   }
+  uint16_t block_count() const { return grid_side_ ? 12 : 10; }
   static uint16_t encode(int word){return uint16_t(word);}
   static int decode(uint16_t raw) { return raw>=32768 ? int(raw)-65536 : int(raw); }
   bool lease_live(uint64_t now) const {
@@ -259,7 +280,7 @@ class Driver {
     // Replace the queued final check, or append after an in-flight one.
     if (!queue_.empty()) queue_.pop_back();
     pair(1109,encode(word));
-    queue_.push_back({1100,0,10,false,true});
+    queue_.push_back({1100,0,block_count(),false,true});
   }
   void pair(uint16_t reg,uint16_t value) {
     queue_.push_back({reg,value,1,true,false});
@@ -294,16 +315,16 @@ class Driver {
       state_="NATIVE"; stopping_=false; // owner retained until explicit release/new boot
     } else state_="ACTIVE";
   }
-  std::array<uint64_t,5> attempts_{},acks_{};
+  std::array<uint64_t,7> attempts_{},acks_{};
   std::deque<Op> queue_;
   Op current_{};
-  bool operator_normal_owner_{},released_native_{},foreign_observing_{};
+  bool operator_normal_owner_{},released_native_{},foreign_observing_{},grid_side_{};
   const char *stop_reason_{"NONE"};
   uint64_t lease_progress_{};
   bool inflight_{},stopping_{},stop_started_{},fault_{},activation_may_have_sent_{};
   std::string owner_,state_{"IDLE"};
   int seq_{},wanted_{},confirmed_{};
-  uint16_t mode_{65535},last_sent_reg_{},last_sent_value_{};
+  uint16_t mode_{65535},control_side_{65535},last_sent_reg_{},last_sent_value_{};
   uint16_t mismatch_register_{},mismatch_expected_{},mismatch_actual_{};
   uint64_t lease_at_{},watchdog_at_{},mode_at_{},ack_writes_{},uncertain_writes_{},verified_reads_{};
 };

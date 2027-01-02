@@ -16,6 +16,18 @@ globals:
   - id: ems_power_voltage_at
     type: uint32_t
     restore_value: false
+  - id: ems_power_actual_seen
+    type: bool
+    restore_value: false
+  - id: ems_power_actual_at
+    type: uint32_t
+    restore_value: false
+  - id: ems_power_actual_w
+    type: float
+    restore_value: false
+  - id: ems_power_grid_local_ok
+    type: 'std::function<bool()>'
+    restore_value: false
   - id: ems_power_local_ok
     type: 'std::function<bool(int)>'
     restore_value: false
@@ -52,8 +64,29 @@ esphome:
               const float limit=word<0 ? std::min({c,r108,r128}) : std::min(d,r109);
               return std::abs(word)*15.0f <= v*limit;
             };
+            // Net zero is NOT battery zero. Reuse the physical source ages and
+            // existing caps, compare measured signed battery power instead.
+            id(ems_power_grid_local_ok) = []() {
+              if (!id(ems_power_local_ok) || !id(ems_power_local_ok)(0) ||
+                  !id(ems_power_actual_seen) ||
+                  uint32_t(millis()-id(ems_power_actual_at))>=30000U) return false;
+              const float w=id(ems_power_actual_w);
+              const float v=id(battery_voltage).state;
+              if (!std::isfinite(w)) return false;
+              const float limit=w<0 ? std::min({id(ems_watchdog_bms_reg212).state,
+                id(ems_readback_reg108).state,id(ems_readback_reg128).state})
+                : std::min(id(ems_watchdog_bms_reg213).state,id(ems_readback_reg109).state);
+              return std::abs(w)<=v*limit;
+            };
 
 sensor:
+  - id: !extend battery_power
+    on_raw_value:
+      then:
+        - lambda: |-
+            id(ems_power_actual_seen)=std::isfinite(x);
+            id(ems_power_actual_w)=x;
+            id(ems_power_actual_at)=millis();
   - id: !extend battery_voltage
     on_raw_value:
       then:
@@ -75,6 +108,9 @@ api:
               root["qualified"]=full;
               root["ems_release_supported"]=!bool(${ems_remote_power_supervised_charge});
               root["operator_normal_owner"]=d.operator_normal_owner();
+              root["grid_zero_supported"]=!bool(${ems_remote_power_supervised_charge});
+              root["grid_side_owner"]=d.grid_side_owner();
+              root["control_side"]=d.control_side();
               root["pending_renewal_available"]=(full || d.operator_normal_owner()) && d.pending_renewal_available(millis_64());
               root["pending_reduction_available"]=(full || d.operator_normal_owner()) && d.pending_reduction_available(millis_64());
               root["foreign_native_observe_available"]=d.foreign_native_observe_available();
@@ -103,10 +139,12 @@ api:
               root["controller_lease_age_ms"]=d.lease_at()?int64_t(millis_64()-d.lease_at()):-1;
               auto attempts=root["register_attempts"].to<JsonObject>();
               auto acks=root["register_acks"].to<JsonObject>();
-              const char *names[]={"1100","1101","1104","1105","1109"};
-              for(size_t i=0;i<5;++i) {attempts[names[i]]=std::to_string(d.reg_attempt(i)); acks[names[i]]=std::to_string(d.reg_ack(i));}
-              root["local_ok"]=id(ems_power_local_ok) && id(ems_power_local_ok)(d.wanted()) &&
-                  (d.unverified_word()==d.confirmed() || id(ems_power_local_ok)(d.unverified_word()));
+              const char *names[]={"1100","1101","1104","1105","1109","1106","1111"};
+              for(size_t i=0;i<7;++i) {attempts[names[i]]=std::to_string(d.reg_attempt(i)); acks[names[i]]=std::to_string(d.reg_ack(i));}
+              root["local_ok"]=d.grid_side_owner() ?
+                  (id(ems_power_grid_local_ok) && id(ems_power_grid_local_ok)()) :
+                  (id(ems_power_local_ok) && id(ems_power_local_ok)(d.wanted()) &&
+                  (d.unverified_word()==d.confirmed() || id(ems_power_local_ok)(d.unverified_word())));
     - action: ems_remote_power_command
       supports_response: only
       variables:
@@ -134,6 +172,9 @@ api:
                 };
                 if (k=="SET_NORMAL" && operator_release)
                   accepted=d.submit_operator_normal(o,sequence,word,millis_64(),healthy());
+                else if (k=="SET_GRID_ZERO" && operator_release)
+                  accepted=d.submit_operator_grid_zero(o,sequence,word,millis_64(),
+                      id(ems_power_grid_local_ok) && id(ems_power_grid_local_ok)());
                 else if (k=="SET" && (full || scoped)) accepted=d.submit(o,sequence,word,millis_64(),full,healthy(),scoped);
                 else if (k=="STOP" && (full || scoped || operator_release)) accepted=d.stop(o,sequence);
                 else if (k=="OBSERVE" && (full || scoped || operator_release)) accepted=d.observe_native(o,sequence);
@@ -153,9 +194,11 @@ interval:
       - lambda: |-
           auto &d=id(ems_power_driver);
           const bool enabled=d.operator_normal_owner() || (bool(${ems_remote_power_qualified}) != bool(${ems_remote_power_supervised_charge}));
-          const bool ok=enabled && id(ems_power_local_ok) &&
-              id(ems_power_local_ok)(d.wanted()) && id(ems_power_local_ok)(d.confirmed()) &&
-              (d.unverified_word()==d.confirmed() || id(ems_power_local_ok)(d.unverified_word()));
+          const bool ok=enabled && (d.grid_side_owner() ?
+              (id(ems_power_grid_local_ok) && id(ems_power_grid_local_ok)()) :
+              (id(ems_power_local_ok) && id(ems_power_local_ok)(d.wanted()) &&
+              id(ems_power_local_ok)(d.confirmed()) &&
+              (d.unverified_word()==d.confirmed() || id(ems_power_local_ok)(d.unverified_word()))));
           d.supervise(millis_64(),ok);
       - if:
           condition:
