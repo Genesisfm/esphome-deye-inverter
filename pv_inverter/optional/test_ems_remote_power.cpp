@@ -171,7 +171,40 @@ static void active_lease_boundary() {
     assert(d.release("p",3));
   }
 }
+static void foreign_after_release_read_only_recovery() {
+  Driver d; Bus b;
+  assert(d.submit_operator_normal("old",1,-168,100,true));
+  b.drain(d,101);
+  assert(d.stop("old",2)); b.drain(d,102);
+  assert(d.release("old",3));
+  const auto writes=b.writes.size();
+  b.regs[1100]=1; // unexpected actual mode after confirmed native release
+  assert(d.submit_operator_normal("new",4,0,103,true));
+  b.drain(d,104);
+  assert(d.state()=="UNCERTAIN" && std::string(d.stop_reason())=="FOREIGN_MODE");
+  assert(d.mismatch_register()==1100 && d.mismatch_expected()==0 && d.mismatch_actual()==1);
+  assert(d.foreign_native_observe_available());
+  assert(!d.stop("new",5) && !d.release("new",5));
+  assert(!d.observe_native("wrong",5) && !d.observe_native("new",4));
+  assert(d.observe_native("new",5)); b.drain(d,105);
+  assert(d.state()=="UNCERTAIN" && b.writes.size()==writes);
+  assert(d.observe_native("new",6) && d.begin()); d.failed();
+  assert(d.state()=="UNCERTAIN" && d.foreign_native_observe_available());
+  b.regs[1100]=0;
+  assert(d.observe_native("new",7)); b.drain(d,106);
+  assert(d.state()=="NATIVE" && d.mode()==0 && b.writes.size()==writes);
+  assert(!d.submit_operator_normal("new",8,-168,107,true)); // no replay
+  assert(d.release("new",8));
+  assert(d.submit_operator_normal("fresh",9,0,108,true)); b.drain(d,109);
+  assert(d.state()=="ACTIVE" && d.confirmed()==0);
+  // Cold-start foreign owner is not eligible.
+  Driver cold; Bus other; other.regs[1100]=1;
+  assert(cold.submit_operator_normal("cold",1,0,100,true)); other.drain(cold,101);
+  assert(!cold.foreign_native_observe_available() && !cold.observe_native("cold",2));
+  assert(other.writes.empty());
+}
 int main(){
+  foreign_after_release_read_only_recovery();
   active_lease_boundary();
   pending_reductions();
   mismatch_evidence();

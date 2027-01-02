@@ -94,14 +94,24 @@ class Driver {
     if (owner_.empty()) { owner_=owner; activation_may_have_sent_=true; } // explicit durable-owner recovery after boot
     seq_=seq; request_stop("COMMAND_STOP"); return true;
   }
+  // A foreign mode seen before our first activation after a verified native
+  // release is not ours to stop. A fresh read may establish native again.
+  // Never apply to cold entry, an uncertain own write, or another owner.
+  bool foreign_native_observe_available() const {
+    return released_native_ && !activation_may_have_sent_ && !busy() &&
+           state_=="UNCERTAIN" && mode_==1 && std::string(stop_reason_)=="FOREIGN_MODE";
+  }
   bool observe_native(const std::string &owner,int seq) {
-    if(owner_!=owner || seq<=seq_ || busy() || state_!="NATIVE" || mode_!=0) return false;
+    if(owner_!=owner || seq<=seq_ || busy()) return false;
+    const bool foreign=foreign_native_observe_available();
+    if (!foreign && (state_!="NATIVE" || mode_!=0)) return false;
+    foreign_observing_=foreign;
     seq_=seq; stopping_=true; stop_started_=true; state_="STOPPING";
     queue_.push_back({1100,0,1,false,true}); return true;
   }
   bool release(const std::string &owner,int seq) {
     if(owner_!=owner || seq<=seq_ || busy() || state_!="NATIVE" || mode_!=0) return false;
-    owner_.clear(); operator_normal_owner_=false; seq_=seq; wanted_=confirmed_=0; fault_=false; activation_may_have_sent_=false; state_="IDLE"; return true;
+    owner_.clear(); operator_normal_owner_=false; seq_=seq; wanted_=confirmed_=0; fault_=false; activation_may_have_sent_=false; released_native_=true; state_="IDLE"; return true;
   }
   // Existing local health/heartbeat and a distinct current controller
   // cycle must both remain valid. No positive replays after loss.
@@ -124,6 +134,7 @@ class Driver {
     if (!inflight_) return;
     if (current_.write) ++uncertain_writes_;
     inflight_=false;
+    if (foreign_observing_) { finish_foreign_observation(false); return; }
     if (stopping_ && !stop_started_) { start_stop(); return; }
     if (stopping_) { queue_.clear(); state_="UNCERTAIN"; fault_=true; return; }
     fault_=true; request_stop("MODBUS_FAILED");
@@ -132,7 +143,7 @@ class Driver {
     if(inflight_ && current_.write) {
       int i=reg_index(current_.reg); if(i>=0) ++attempts_[i];
       last_sent_reg_=current_.reg; last_sent_value_=current_.value;
-      if(current_.reg==1100 && current_.value==1) activation_may_have_sent_=true;
+      if(current_.reg==1100 && current_.value==1) { activation_may_have_sent_=true; released_native_=false; }
     }
   }
   uint16_t last_sent_reg()const{return last_sent_reg_;}
@@ -144,7 +155,7 @@ class Driver {
   void written(uint64_t now) {
     if (!inflight_ || !current_.write) { failed(); return; }
     ++ack_writes_; int i=reg_index(current_.reg); if(i>=0) ++acks_[i];
-    if(current_.reg==1100 && current_.value==1) activation_may_have_sent_=true;
+    if(current_.reg==1100 && current_.value==1) { activation_may_have_sent_=true; released_native_=false; }
     if (current_.reg==1101) watchdog_at_=now;
     inflight_=false;
     if (stopping_ && !stop_started_) { start_stop(); return; }
@@ -165,7 +176,7 @@ class Driver {
         }
         confirmed_=decode(p.value); ++verified_reads_; finish(); return;
       }
-      if (mode_!=0) { fault_=true; stop_reason_="FOREIGN_MODE"; state_="UNCERTAIN"; queue_.clear(); return; }
+      if (mode_!=0) { mismatch(1100,0,mode_); fault_=true; stop_reason_="FOREIGN_MODE"; state_="UNCERTAIN"; queue_.clear(); return; }
       // Stage from fresh words, not cached HA states. Activation last,
       // and the first nonzero command strictly after 1100=1 readback.
       if (values[1]!=WATCHDOG_S) pair(1101,WATCHDOG_S);
@@ -180,6 +191,10 @@ class Driver {
     }
     const uint16_t raw=values[0];
     if (p.reg==1100) { mode_=raw; mode_at_=now; }
+    if (foreign_observing_) {
+      finish_foreign_observation(p.reg==1100 && raw==0);
+      return;
+    }
     if (stopping_ && !p.check) { stop_from_mode(); return; }
     if (!p.check || mismatch(p.reg,p.value,raw)) {
       fault_=true;
@@ -267,6 +282,11 @@ class Driver {
     if (mode_!=1 || !activation_may_have_sent_) { state_="UNCERTAIN"; fault_=true; return; }
     pair(1100,0);
   }
+  void finish_foreign_observation(bool native) {
+    foreign_observing_=false; stopping_=false; queue_.clear();
+    if (native) { ++verified_reads_; state_="NATIVE"; }
+    else { state_="UNCERTAIN"; fault_=true; }
+  }
   void finish() {
     if (!queue_.empty()) return;
     if (stopping_) {
@@ -277,7 +297,7 @@ class Driver {
   std::array<uint64_t,5> attempts_{},acks_{};
   std::deque<Op> queue_;
   Op current_{};
-  bool operator_normal_owner_{};
+  bool operator_normal_owner_{},released_native_{},foreign_observing_{};
   const char *stop_reason_{"NONE"};
   uint64_t lease_progress_{};
   bool inflight_{},stopping_{},stop_started_{},fault_{},activation_may_have_sent_{};
