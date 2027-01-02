@@ -1,0 +1,80 @@
+# Independent, read-only Remote register freshness on the existing stock hub.
+# No HA/EMS heartbeat, BMS admission, alarm or method prerequisite.
+# Never touch the driver's owner, lease, watchdog, or actuator readback.
+globals:
+  - id: ems_remote_diag_control_idle
+    type: 'std::function<bool()>'
+    restore_value: false
+  - id: ems_remote_diag_last_attempt
+    type: 'std::array<uint64_t, 4>'
+    restore_value: false
+  - id: ems_remote_diag_next
+    type: uint8_t
+    restore_value: false
+  - id: ems_remote_diag_start
+    type: uint16_t
+    restore_value: false
+  - id: ems_remote_diag_count
+    type: uint16_t
+    restore_value: false
+  - id: ems_remote_diag_pending
+    type: bool
+    restore_value: false
+
+interval:
+  - interval: 100ms
+    then:
+      - if:
+          condition:
+            lambda: |-
+              const auto &bus = id(ems_modbus_timing_stats);
+              if (id(ems_remote_diag_pending) || bus[5] ||
+                  !id(${ems_monitor_hub}).tx_buffer_empty() || id(${ems_monitor_hub}).tx_blocked() ||
+                  id(ems_native_result) == "READING_1100" ||
+                  (id(ems_remote_diag_control_idle) && !id(ems_remote_diag_control_idle)()))
+                return false;
+              // Isolate 1100/1101 and the known battery-control range from
+              // optional later registers. Never read across undocumented holes.
+              constexpr uint16_t starts[] = {1100, 1104, 1110, 1117};
+              constexpr uint16_t counts[] = {2, 6, 6, 5};
+              constexpr uint64_t period_ms = 10000;
+              const uint64_t now = millis_64();
+              auto &attempts = id(ems_remote_diag_last_attempt);
+              const auto &raw = id(ems_modbus_remote_words);
+              for (size_t step = 0; step < 4; ++step) {
+                const size_t i = (id(ems_remote_diag_next) + step) % 4;
+                if (attempts[i] && now - (attempts[i] - 1) < period_ms) continue;
+                bool due = false;
+                for (uint16_t reg = starts[i]; reg < starts[i] + counts[i]; ++reg) {
+                  const auto stamp = raw[3u*(reg-1100)+1];
+                  if (!stamp || now - (stamp - 1) >= period_ms) { due = true; break; }
+                }
+                if (!due) continue;  // already kept current by normal control reads
+                attempts[i] = now + 1;
+                id(ems_remote_diag_next) = (i + 1) % 4;
+                id(ems_remote_diag_start) = starts[i];
+                id(ems_remote_diag_count) = counts[i];
+                id(ems_remote_diag_pending) = true;
+                return true;
+              }
+              return false;
+          then:
+            - modbus_client.read_holding_registers:
+                modbus_id: ${ems_monitor_hub}
+                address: ${ems_monitor_slave}
+                start_address: !lambda return id(ems_remote_diag_start);
+                count: !lambda return id(ems_remote_diag_count);
+                continuous: false
+                # Only the existing parser monitor publishes observed words.
+                # All terminal callbacks clear this diagnostic-only reservation.
+                on_response:
+                  - lambda: id(ems_remote_diag_pending) = false;
+                on_error:
+                  - lambda: id(ems_remote_diag_pending) = false;
+                on_custom_response:
+                  - lambda: id(ems_remote_diag_pending) = false;
+                on_not_sent:
+                  - lambda: id(ems_remote_diag_pending) = false;
+                on_no_response: !lambda |-
+                  id(ems_remote_diag_pending) = false;
+                  return false;

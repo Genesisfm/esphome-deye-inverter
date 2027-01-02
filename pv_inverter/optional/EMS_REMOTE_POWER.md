@@ -169,3 +169,6 @@ component refs together after verified native handoff. No new settings.
 
 ## Native re-observation after an immediately preceding verified release (#388)
 If a normal new entry sees unexpected 1100=1 before its own activation, after a verified native release in the same receiver boot, the driver keeps FOREIGN_MODE and all positive operations blocked. The existing OBSERVE service can read 1100 again for the exact owner with a newer sequence, with no register write. Only FC03=0 returns NATIVE; the EMS must independently confirm fresh physical safety before RELEASE and calculate a new normal request. A persistent mode 1, any other unexpected mode, a cold foreign entry or an uncertain activation retains the fault; never write 1100=0 to a foreign owner. No lease, watchdog, local bound or configuration change. Read-only recovery is not proof of why the inverter reported mode 1.
+
+## Independent register diagnostics
+The native package polls the documented Remote register ranges even in alarm, idle and TOU. The Remote driver provides a queue-idle predicate only; diagnostics yield to any queued/in-flight Remote operation and never modify driver state or renew authority. See [native diagnostics](EMS_NATIVE.md#read-only-remote-register-freshness-388). Update the existing package and component refs together; no new YAML setting or additional control condition.

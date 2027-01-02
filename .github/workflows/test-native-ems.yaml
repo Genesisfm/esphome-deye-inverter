@@ -30,6 +30,7 @@ jobs:
         run: |
           python3 pv_inverter/optional/test_ems_local_fallback.py
           python3 pv_inverter/optional/test_ems_native_maintenance.py
+          python3 pv_inverter/optional/test_ems_remote_register_poll.py
           g++ -std=c++17 -Wall -Wextra -Werror -I components/ems_remote_power pv_inverter/optional/test_ems_remote_power.cpp -o /tmp/ems-remote-power
           /tmp/ems-remote-power
       - uses: actions/setup-python@v5

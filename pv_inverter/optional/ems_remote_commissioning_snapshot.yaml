@@ -43,14 +43,20 @@ api:
               // Same observed FC03 response, not a second poll or a fresh event on API GET.
               const auto &raw = id(ems_modbus_remote_words);
               const uint64_t now64 = millis_64();
-              const char *regs[] = {"1100","1101","1104","1105","1106","1109","1110","1111"};
               auto observations = root["remote_registers"].to<JsonObject>();
-              for (size_t i = 0; i < 8; ++i) {
-                if (!raw[3*i+1]) continue;
-                auto item = observations[regs[i]].to<JsonObject>();
+              auto missing = root["remote_registers_missing"].to<JsonArray>();
+              for (size_t i = 0; i < 22; ++i) {
+                const uint16_t reg = 1100 + i;
+                if (reg == 1102 || reg == 1103 || reg == 1116) continue;
+                const auto key = std::to_string(reg);
+                if (!raw[3*i+1]) { missing.add(key); continue; }
+                auto item = observations[key].to<JsonObject>();
+                const uint64_t age_ms = now64 - (raw[3*i+1] - 1);
                 item["raw"] = uint16_t(raw[3*i]);
-                item["age_ms"] = std::to_string(now64 - (raw[3*i+1] - 1));
+                item["age_ms"] = std::to_string(age_ms);
                 item["associated_request"] = std::to_string(raw[3*i+2]);
+                item["freshness"] = age_ms < 30000U ? "FRESH" : "STALE";
               }
+              root["remote_registers_stale_after_ms"] = 30000;
               root["remote_registers_source"] = "PARSER_ASSOCIATED_FC03";
               root["independent_local_authority_verified"] = false;

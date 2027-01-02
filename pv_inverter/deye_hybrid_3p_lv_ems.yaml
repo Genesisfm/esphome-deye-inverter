@@ -7,6 +7,7 @@ packages:
   shadow: !include optional/ems_local_fallback_shadow.yaml
   timing: !include optional/ems_modbus_timing_monitor.yaml
   snapshot: !include optional/ems_remote_commissioning_snapshot.yaml
+  remote_diagnostics: !include optional/ems_remote_register_poll.yaml
   maintenance: !include optional/ems_native_maintenance.yaml
 
 substitutions:
