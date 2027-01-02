@@ -25,6 +25,8 @@ esphome:
     - priority: 600
       then:
         - lambda: |-
+            // Diagnostic polling yields to all queued/in-flight control operations.
+            id(ems_remote_diag_control_idle) = []() { return !id(ems_power_driver).busy(); };
             id(ems_power_local_ok) = [](int word) {
               const uint32_t now=millis();
               if (!id(ems_watchdog_token_seen) || id(ems_watchdog_count)<2 ||

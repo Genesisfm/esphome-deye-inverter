@@ -10,7 +10,7 @@ globals:
     restore_value: false
   - id: ems_modbus_remote_words
     # raw, local response time + 1, associated request counter per register.
-    type: 'std::array<uint64_t, 24>'
+    type: 'std::array<uint64_t, 66>'
     restore_value: false
 
 modbus_monitor:
@@ -82,10 +82,13 @@ modbus_monitor:
               // Passive raw observations of existing/manual remote reads.
               // Never send another request or infer the physical mode from it.
               auto &remote = id(ems_modbus_remote_words);
-              const uint16_t regs[] = {1100, 1101, 1104, 1105, 1106, 1109, 1110, 1111};
-              for (size_t i = 0; i < 8; ++i) {
-                if (start <= regs[i] && uint32_t(start) + count > regs[i]) {
-                  const size_t offset = 2 + 2u * (regs[i] - start);
+              // Direct address indexing retains 1100 at index zero for maintenance.
+              // Documented remote registers: 1100–1101, 1104–1115, 1117–1121.
+              for (size_t i = 0; i < 22; ++i) {
+                const uint16_t reg = 1100 + i;
+                if (reg == 1102 || reg == 1103 || reg == 1116) continue;
+                if (start <= reg && uint32_t(start) + count > reg) {
+                  const size_t offset = 2 + 2u * (reg - start);
                   remote[3*i] = (uint16_t(response[offset]) << 8) | response[offset+1];
                   remote[3*i+1] = now + 1;
                   remote[3*i+2] = s[0];

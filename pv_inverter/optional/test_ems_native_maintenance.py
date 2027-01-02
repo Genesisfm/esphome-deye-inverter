@@ -59,7 +59,8 @@ uint8_t ems_watchdog_count=2, ems_fb_seen=15, ems_fb_mask=0, ems_fb_relay_word=4
 bool ems_fb_started=true;
 uint32_t ems_watchdog_last_ms=0, ems_watchdog_ccl_ms=0, ems_watchdog_dcl_ms=0;
 uint32_t ems_fb_ms108=0, ems_fb_ms109=0, ems_fb_ms128=0, ems_fb_ms552=0;
-std::array<uint64_t,24> ems_modbus_timing_stats{}, ems_modbus_remote_words{};
+std::array<uint64_t,24> ems_modbus_timing_stats{};
+std::array<uint64_t,66> ems_modbus_remote_words{};
 std::map<std::string,std::variant<std::string,bool,const char*>> root;
 '''
 for name, type_ in re.findall(r"  - id: (\w+)\n    type: ([^\n]+)", package):
