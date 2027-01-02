@@ -203,7 +203,52 @@ static void foreign_after_release_read_only_recovery() {
   assert(!cold.foreign_native_observe_available() && !cold.observe_native("cold",2));
   assert(other.writes.empty());
 }
+static void grid_zero_candidate() {
+  Driver d; Bus b;
+  b.regs[1104]=1; b.regs[1106]=1; b.regs[1111]=23;
+  assert(!d.submit_operator_grid_zero("g",1,1,100,true));
+  assert(!d.submit_operator_grid_zero("g",1,0,100,false));
+  assert(d.submit_operator_grid_zero("g",1,0,100,true));
+  assert(d.grid_side_owner() && d.op().count==12);
+  assert(!d.submit_operator_normal("g",2,0,101,true));
+  b.drain(d,102);
+  assert(d.state()=="ACTIVE" && d.mode()==1 && d.control_side()==2);
+  assert(b.regs[1106]==0 && b.regs[1111]==0 && b.regs[1109]==0 && b.regs[1105]==2);
+  assert(b.writes.back()==std::make_pair(1100,1));
+  assert(!d.submit_operator_grid_zero("foreign",2,0,200,true));
+  auto writes=b.writes.size();
+  for (int i=1;i<=3;++i) {
+    assert(d.submit_operator_grid_zero("g",1+i,0,10000*i,true));
+    b.drain(d,10000*i);
+  }
+  assert(b.writes.size()==writes);
+  assert(d.submit_operator_grid_zero("g",5,0,31000,true));
+  b.drain(d,31000);
+  assert(b.writes.size()==writes+1 && b.writes.back()==std::make_pair(1101,60));
+  assert(d.reg_attempt(6)==1 && d.reg_ack(6)==1);
+  d.supervise(31001,false);
+  b.drain(d,31002);
+  assert(d.state()=="NATIVE" && b.writes.back()==std::make_pair(1100,0));
+  assert(d.release("g",6) && !d.grid_side_owner());
+  assert(d.submit_operator_normal("b",7,30,31003,true));
+  b.drain(d,31004);
+  assert(d.state()=="ACTIVE" && d.control_side()==1 && d.confirmed()==30);
+  Driver grid_mismatch; Bus mismatch_bus;
+  assert(grid_mismatch.submit_operator_grid_zero("g",1,0,100,true));
+  mismatch_bus.drain(grid_mismatch,101);
+  mismatch_bus.regs[1111]=10;
+  assert(grid_mismatch.submit_operator_grid_zero("g",2,0,200,true));
+  mismatch_bus.drain(grid_mismatch,201);
+  assert(grid_mismatch.state()=="NATIVE" && grid_mismatch.mismatch_register()==1111);
+  Driver grid_lost; Bus loss_bus;
+  assert(grid_lost.submit_operator_grid_zero("g",1,0,100,true));
+  loss_bus.drain(grid_lost,101);
+  grid_lost.supervise(100+LEASE_MS,true);
+  loss_bus.drain(grid_lost,100+LEASE_MS);
+  assert(grid_lost.state()=="NATIVE" && loss_bus.regs[1100]==0);
+}
 int main(){
+  grid_zero_candidate();
   foreign_after_release_read_only_recovery();
   active_lease_boundary();
   pending_reductions();
